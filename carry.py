@@ -41,3 +41,29 @@ def split_amounts(amount, n):
     """แบ่งยอดเท่า ๆ กัน n คน ให้ผลรวมตรงยอดเดิมพอดี (เศษสตางค์ไปที่คนสุดท้าย)"""
     base = round(amount / n, 2)
     return [base] * (n - 1) + [round(amount - base * (n - 1), 2)]
+
+
+def spend_total(rows):
+    """ยอดใช้จ่ายจริง โดยนับบิลแบ่งจ่ายครั้งเดียว
+    บิลแบ่ง = แถวยอดบัตร (ไม่มีชื่อคน) แล้วตามด้วยแถวแบ่งรายคน (ไม่มีบัตร) ที่บันทึกต่อกัน
+    นับแถวยอดบัตร ข้ามแถวแบ่งที่ตามมา ตราบที่ผลรวมไม่เกินยอดบัตร"""
+    blank = lambda v: (v or "").strip() in ("", "-")
+    total, room, prev, heads = 0.0, 0.0, None, set()
+    for r in sorted(rows, key=lambda x: x["id"]):
+        amt = float(r["amount"])
+        card, person = not blank(r["type"]), not blank(r["name"])
+        key = (r["item"], str(r["date"]))
+        near = prev is not None and (r["id"] == prev + 1 or key in heads)
+        if card and not person:                          # แถวยอดบัตร
+            if not (near and heads and not taken):
+                room, heads = 0.0, set()
+            room, taken = room + amt, False
+            heads.add(key)
+            total += amt
+            prev = r["id"]
+        elif person and not card and near and amt <= room + 1:   # แถวแบ่งของบิลก่อนหน้า (เผื่อปัดเศษ 1 บาท)
+            room, taken, prev = room - amt, True, r["id"]
+        else:
+            total += amt
+            room, prev, heads = 0.0, None, set()
+    return round(total, 2)

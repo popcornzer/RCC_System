@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from datetime import date
+from datetime import datetime, timedelta, timezone
 from html import escape as h
 
 import pandas as pd
@@ -9,7 +9,7 @@ import psycopg2
 import psycopg2.extras
 import streamlit as st
 
-from carry import period_for, plan_carry, prev_period, split_amounts
+from carry import period_for, plan_carry, prev_period, spend_total, split_amounts
 from export import build_pdf, build_xlsx
 
 st.set_page_config(page_title="RCC Tracker", page_icon="⚡", layout="centered",
@@ -19,6 +19,13 @@ MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", 
 TH_M = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."]
 NAMES = ["Pop", "Tim", "Mom", "k-bank", "EXAT"]
 PEOPLE = [""] + NAMES
+TZ = timezone(timedelta(hours=7))              # เวลาไทย (เซิร์ฟเวอร์รันเป็น UTC)
+
+
+def today_th():
+    return datetime.now(TZ).date()
+
+
 PCLS = {"Pop": "pop", "Tim": "tim", "Mom": "mom", "k-bank": "kb", "EXAT": "ex"}
 
 CSS = """
@@ -249,6 +256,8 @@ def init_db():
     run("ALTER TABLE expense_types ADD COLUMN IF NOT EXISTS bill_day INT")
     run("CREATE TABLE IF NOT EXISTS yearly_plan (id SERIAL PRIMARY KEY, year INT NOT NULL, kind TEXT NOT NULL, "
         "grp TEXT NOT NULL, item TEXT NOT NULL, amount NUMERIC NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '')")
+    run("CREATE TABLE IF NOT EXISTS trash (id SERIAL PRIMARY KEY, src TEXT NOT NULL, data JSONB NOT NULL, "
+        "deleted_at TIMESTAMPTZ NOT NULL DEFAULT now())")
     if not run("SELECT 1 FROM settings WHERE key='plan_seed_2026'", fetch=True):     # ใส่ข้อมูลตั้งต้นครั้งเดียว
         run("INSERT INTO yearly_plan (year,kind,grp,item,amount,note) VALUES (%s,%s,%s,%s,%s,%s)", [
             (2026, "income", "รายรับ", "Bonus", 136000, "โบนัสสิ้นปี (ประมาณการ)"),
@@ -267,12 +276,12 @@ if msg := st.session_state.pop("msg", None):
     st.toast(msg, icon="✅")
 
 # ---------- เลือกปี / งวด ----------
-today_p = date.today().strftime("%Y-%m")
+today_p = today_th().strftime("%Y-%m")
 _cp = run("SELECT value FROM settings WHERE key='current_period'", fetch=True)
 default_p = _cp[0]["value"] if _cp and re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", _cp[0]["value"]) else today_p
 db_periods = {x["period"] for x in run("SELECT DISTINCT period FROM expenses", fetch=True)}
 years = sorted({int(p[:4]) for p in db_periods if p[:4].isdigit()}
-               | {date.today().year, date.today().year + 1, int(default_p[:4])})
+               | {today_th().year, today_th().year + 1, int(default_p[:4])})
 all_periods = sorted({f"{y}-{m:02d}" for y in years for m in range(1, 13)} | db_periods)
 nav = st.session_state.get("nav_ver", 0)      # เปลี่ยนค่านี้เพื่อให้ช่องเลือกกลับไปที่งวดปัจจุบันใหม่
 with st.container(key="topbar"):
@@ -308,6 +317,22 @@ df = pd.DataFrame(rows, columns=["id", "period", "date", "item", "type", "name",
                                  "description", "inst_no", "inst_total", "recurring"])
 
 
+# ---------- ถังขยะ: ลบ = ย้ายไปตาราง trash ในคำสั่งเดียว จึงไม่มีทางหายกลางทาง ----------
+TRASH_SRC = ("expenses", "yearly_plan")          # whitelist ชื่อตาราง
+
+
+def move_to_trash(src, rec_id):
+    assert src in TRASH_SRC
+    run(f"WITH d AS (DELETE FROM {src} WHERE id=%s RETURNING *) "
+        "INSERT INTO trash (src, data) SELECT %s, to_jsonb(d) FROM d", (int(rec_id), src))
+
+
+def restore_from_trash(src, trash_id):
+    assert src in TRASH_SRC
+    run("WITH t AS (DELETE FROM trash WHERE id=%s AND src=%s RETURNING data) "
+        f"INSERT INTO {src} SELECT (jsonb_populate_record(NULL::{src}, data)).* FROM t", (int(trash_id), src))
+
+
 # ---------- ฟอร์ม / dialog ----------
 def do_carry():
     prev_p = prev_period(period)
@@ -338,7 +363,7 @@ def add_dialog():
                        default=last.get("name") if last.get("name") in NAMES else None)
         split = st.toggle("แบ่งจ่ายหลายคน (สร้างแถวยอดรวมบัตร + แถวแบ่งให้เอง)")
         split_who = st.multiselect("แบ่งระหว่าง (ใช้เมื่อเปิดแบ่งจ่าย)", NAMES, default=["Pop", "Tim"])
-        d = st.date_input("วันที่จ่ายจริง", date.today())
+        d = st.date_input("วันที่จ่ายจริง", today_th())
         with st.expander("ตัวเลือกเพิ่มเติม (งวด / ผ่อน / หมายเหตุ)"):
             per_sel = st.selectbox("งวดตัดยอด", ["auto"] + all_periods, index=0,
                                    format_func=lambda p: "อัตโนมัติ (ตามวันตัดบัตร)" if p == "auto" else plabel(p))
@@ -382,7 +407,7 @@ def record_form(rec):
     k = f"edit_{int(rec['id'])}"
     with st.form(k):
         c0, c01 = st.columns([2, 1])
-        d = c0.date_input("วันที่จ่ายจริง", rec["date"] if has(rec["date"]) else date.today(), key=f"{k}_d")
+        d = c0.date_input("วันที่จ่ายจริง", rec["date"] if has(rec["date"]) else today_th(), key=f"{k}_d")
         no_date = c01.checkbox("ไม่ระบุวันที่", value=not has(rec["date"]), key=f"{k}_nd")
         p_default = rec["period"] if rec["period"] in all_periods else period
         per = st.selectbox("งวดตัดยอด", all_periods, index=all_periods.index(p_default),
@@ -421,17 +446,21 @@ def edit_dialog(rec):
 
 @st.dialog("🗑️ ยืนยันการลบ")
 def delete_dialog(rec):
-    st.warning(f"ลบ: {rec['item']}  {money(rec['amount'])}\n\nลบแล้วกู้คืนไม่ได้")
+    st.warning(f"ลบ: {rec['item']}  {money(rec['amount'])}\n\nกู้คืนได้ที่แท็บ ตั้งค่า → ถังขยะ")
     b1, b2 = st.columns(2)
     if b1.button("ลบรายการ", type="primary", width="stretch"):
-        run("DELETE FROM expenses WHERE id=%s", (int(rec["id"]),))
-        st.session_state["msg"] = "ลบรายการสำเร็จ"
+        move_to_trash("expenses", rec["id"])
+        st.session_state["msg"] = "ย้ายไปถังขยะแล้ว"
         st.rerun()
     if b2.button("ยกเลิก", width="stretch"):
         st.rerun()
 
 
 # ---------- การ์ดสรุปด้านบน ----------
+def spend(d):
+    return spend_total(d[["id", "date", "item", "type", "name", "amount"]].to_dict("records"))
+
+
 by_card = df[~blank(df["type"])]
 by_person = df[~blank(df["name"])]
 pop = df.loc[df["name"] == "Pop", "amount"].sum()
@@ -451,13 +480,64 @@ def render_hero():
 </div>""", unsafe_allow_html=True)
 
 
-with st.container(key="fab"):
-    if st.button("＋ เพิ่มรายการ", key="fab_btn"):
-        add_dialog()
+@st.fragment
+def fab():
+    with st.container(key="fab"):
+        if st.button("＋ เพิ่มรายการ", key="fab_btn"):
+            add_dialog()
+
+
+fab()
 
 tab1, tab2, tab_export, tab_plan, tab3 = st.tabs(["📋 รายการ", "📊 ภาพรวม", "📤 ส่งออก", "🗓️ แผนปี", "⚙️ ตั้งค่า"])
 
 # ---------- Tab 1: รายการ ----------
+@st.fragment                       # ค้นหา/กรอง/เปิดฟอร์ม → วาดใหม่เฉพาะส่วนนี้ ไม่รันทั้งหน้า
+def tx_list():
+    with st.container(key="txcard"):
+        st.markdown('<div class="txh"><b>รายการธุรกรรม</b></div>', unsafe_allow_html=True)
+        with st.container(key="filters"):
+            q = st.text_input("ค้นหา", placeholder="🔎 ค้นหารายการ / บัตร / ผู้จ่าย…", label_visibility="collapsed")
+            fc = st.selectbox("บัตร", ["บัตรทั้งหมด"] + cards, label_visibility="collapsed")
+            fp = st.selectbox("ผู้จ่าย", ["ผู้จ่ายทั้งหมด"] + NAMES, label_visibility="collapsed")
+        view = df
+        if q:
+            mask = df[["item", "type", "name", "description"]].fillna("").apply(
+                lambda col: col.astype(str).str.contains(q, case=False)).any(axis=1)
+            view = view[mask]
+        if fc != "บัตรทั้งหมด":
+            view = view[view["type"] == fc]
+        if fp != "ผู้จ่ายทั้งหมด":
+            view = view[view["name"] == fp]
+
+        st.markdown(f'<div class="txh"><small>แสดง {len(view)} จาก {len(df)} รายการ · รวม {money(spend(view))}</small></div>'
+                    '<div class="th"><span>รายการ</span><span>บัตร / ผู้จ่าย</span><span>วันที่</span>'
+                    '<span>จำนวนเงิน</span></div>', unsafe_allow_html=True)
+
+        for r in view.itertuples():
+            chips = []
+            if r.type:
+                chips.append(f'<span class="chip card">{h(r.type)}</span>')
+            if r.name:
+                chips.append(f'<span class="chip p-{PCLS.get(r.name, "oth")}">{h(r.name)}</span>')
+            if has(r.inst_no):
+                chips.append(f'<span class="chip inst">ผ่อน {inst_txt(r.inst_no, r.inst_total)}</span>')
+            dtxt = f"{r.date.day} {TH_M[r.date.month - 1]}" if has(r.date) else ""
+            if dtxt:
+                chips.append(f'<span class="chip only-m">{dtxt}</span>')
+            desc = f'<div class="tx-desc">{h(r.description)}</div>' if r.description else ""
+            with st.container(key=f"row_{r.id}"):
+                c = st.columns([1, 0.1, 0.1], vertical_alignment="center")
+                c[0].markdown(
+                    f'<div class="tx"><div class="tx-main"><div class="tx-title">{h(r.item)}{" 🔁" if r.recurring else ""}</div>{desc}</div>'
+                    f'<div class="tx-meta">{"".join(chips)}</div><div class="tx-date">{dtxt or "—"}</div>'
+                    f'<div class="tx-amt">{money(r.amount)}</div></div>', unsafe_allow_html=True)
+                if c[1].button("✏️", key=f"e{r.id}", help="แก้ไข"):
+                    edit_dialog(df[df["id"] == r.id].iloc[0])
+                if c[2].button("🗑️", key=f"d{r.id}", help="ลบ"):
+                    delete_dialog(df[df["id"] == r.id].iloc[0])
+
+
 with tab1:
     with st.container(key="top_cols"):
         top_l, top_r = st.columns([2.1, 2], gap="medium")
@@ -468,7 +548,7 @@ with tab1:
         n_people = by_person["name"].nunique()
         st.markdown(f"""
 <div class="stats">
-  <div class="stat"><small>ยอดใช้จ่ายทั้งหมด</small><b>{money(df["amount"].sum())}</b><span>{len(df)} รายการในงวดนี้</span></div>
+  <div class="stat"><small>ยอดใช้จ่ายทั้งหมด</small><b>{money(spend(df))}</b><span>{len(df)} รายการ · บิลแบ่งจ่ายนับครั้งเดียว</span></div>
   <div class="stat"><small>บัตร / ผู้จ่าย</small><b>{n_cards} / {n_people}</b><span>สรุปตามบัตร {n_cards} ใบ</span></div>
 </div>""", unsafe_allow_html=True)
 
@@ -496,48 +576,7 @@ with tab1:
             if st.button(f"📥 ยกรายการต่อเนื่องจาก {plabel(prev_period(period))}", key="carry_empty", width="stretch"):
                 do_carry()
         else:
-            with st.container(key="txcard"):
-                st.markdown('<div class="txh"><b>รายการธุรกรรม</b></div>', unsafe_allow_html=True)
-                with st.container(key="filters"):
-                    q = st.text_input("ค้นหา", placeholder="🔎 ค้นหารายการ / บัตร / ผู้จ่าย…", label_visibility="collapsed")
-                    fc = st.selectbox("บัตร", ["บัตรทั้งหมด"] + cards, label_visibility="collapsed")
-                    fp = st.selectbox("ผู้จ่าย", ["ผู้จ่ายทั้งหมด"] + NAMES, label_visibility="collapsed")
-                view = df
-                if q:
-                    mask = df[["item", "type", "name", "description"]].fillna("").apply(
-                        lambda col: col.astype(str).str.contains(q, case=False)).any(axis=1)
-                    view = view[mask]
-                if fc != "บัตรทั้งหมด":
-                    view = view[view["type"] == fc]
-                if fp != "ผู้จ่ายทั้งหมด":
-                    view = view[view["name"] == fp]
-
-                st.markdown(f'<div class="txh"><small>แสดง {len(view)} จาก {len(df)} รายการ · รวม {money(view["amount"].sum())}</small></div>'
-                            '<div class="th"><span>รายการ</span><span>บัตร / ผู้จ่าย</span><span>วันที่</span>'
-                            '<span>จำนวนเงิน</span></div>', unsafe_allow_html=True)
-
-                for r in view.itertuples():
-                    chips = []
-                    if r.type:
-                        chips.append(f'<span class="chip card">{h(r.type)}</span>')
-                    if r.name:
-                        chips.append(f'<span class="chip p-{PCLS.get(r.name, "oth")}">{h(r.name)}</span>')
-                    if has(r.inst_no):
-                        chips.append(f'<span class="chip inst">ผ่อน {inst_txt(r.inst_no, r.inst_total)}</span>')
-                    dtxt = f"{r.date.day} {TH_M[r.date.month - 1]}" if has(r.date) else ""
-                    if dtxt:
-                        chips.append(f'<span class="chip only-m">{dtxt}</span>')
-                    desc = f'<div class="tx-desc">{h(r.description)}</div>' if r.description else ""
-                    with st.container(key=f"row_{r.id}"):
-                        c = st.columns([1, 0.1, 0.1], vertical_alignment="center")
-                        c[0].markdown(
-                            f'<div class="tx"><div class="tx-main"><div class="tx-title">{h(r.item)}{" 🔁" if r.recurring else ""}</div>{desc}</div>'
-                            f'<div class="tx-meta">{"".join(chips)}</div><div class="tx-date">{dtxt or "—"}</div>'
-                            f'<div class="tx-amt">{money(r.amount)}</div></div>', unsafe_allow_html=True)
-                        if c[1].button("✏️", key=f"e{r.id}", help="แก้ไข"):
-                            edit_dialog(df[df["id"] == r.id].iloc[0])
-                        if c[2].button("🗑️", key=f"d{r.id}", help="ลบ"):
-                            delete_dialog(df[df["id"] == r.id].iloc[0])
+            tx_list()
 
 # ---------- Tab 2: ภาพรวมทั้งปี ----------
 with tab2:
@@ -637,14 +676,22 @@ def plan_edit_dialog(rec):
 
 @st.dialog("🗑️ ยืนยันการลบ")
 def plan_delete_dialog(rec):
-    st.warning(f"ลบ: {rec['item']}  {money(rec['amount'])}\n\nลบแล้วกู้คืนไม่ได้")
+    st.warning(f"ลบ: {rec['item']}  {money(rec['amount'])}\n\nกู้คืนได้ที่แท็บ ตั้งค่า → ถังขยะ")
     b1, b2 = st.columns(2)
     if b1.button("ลบรายการ", type="primary", width="stretch"):
-        run("DELETE FROM yearly_plan WHERE id=%s", (int(rec["id"]),))
-        st.session_state["msg"] = "ลบรายการสำเร็จ"
+        move_to_trash("yearly_plan", rec["id"])
+        st.session_state["msg"] = "ย้ายไปถังขยะแล้ว"
         st.rerun()
     if b2.button("ยกเลิก", width="stretch"):
         st.rerun()
+
+
+@st.fragment
+def plan_sim(inc, expn):
+    st.markdown("**ลองคำนวณ** (ไม่บันทึกลงข้อมูล)")
+    sim = st.number_input("ถ้ารายรับ (โบนัส) ได้ ฿", min_value=0.0, value=inc, step=1000.0,
+                          key=f"sim_{year}_{int(inc)}")
+    st.metric("จะเหลือ", money(sim - expn))
 
 
 with tab_plan:
@@ -673,10 +720,7 @@ with tab_plan:
   <div class="hero-label" style="margin-top:5px">ใช้ไปตามแผน {pct:.0f}% ของรายรับ</div>
 </div>""", unsafe_allow_html=True)
             with st.container(border=True):
-                st.markdown("**ลองคำนวณ** (ไม่บันทึกลงข้อมูล)")
-                sim = st.number_input("ถ้ารายรับ (โบนัส) ได้ ฿", min_value=0.0, value=inc, step=1000.0,
-                                      key=f"sim_{year}_{int(inc)}")
-                st.metric("จะเหลือ", money(sim - expn))
+                plan_sim(inc, expn)
 
     with pr:
         if pdf.empty:
@@ -759,3 +803,24 @@ with tab3:
                 [(None if pd.isna(v) else int(v), n) for n, v in zip(ed["บัตร"], ed["วันตัด"])], many=True)
             st.session_state["msg"] = "บันทึกวันตัดบัตรแล้ว"
             st.rerun()
+
+    with st.expander("🗑️ ถังขยะ (กู้คืนรายการที่ลบ)"):
+        bin_rows = run("SELECT id, src, data, deleted_at FROM trash ORDER BY id DESC LIMIT 50", fetch=True)
+        if not bin_rows:
+            st.caption("ยังไม่มีรายการที่ลบ")
+        else:
+            st.caption("แสดง 50 รายการล่าสุดที่ลบ")
+        for t in bin_rows:
+            x = t["data"]
+            where = (plabel(x["period"]) if t["src"] == "expenses" else f"แผนปี {x['year']}")
+            who = " · ".join(v for v in (x.get("type"), x.get("name")) if v and v != "-")
+            when = t["deleted_at"].astimezone(TZ)
+            with st.container(key=f"trash_{t['id']}"):
+                b1, b2 = st.columns([3, 1], vertical_alignment="center")
+                b1.markdown(f'<b>{h(x["item"])}</b> {money(float(x["amount"]))}<br><small>{h(where)}'
+                            f'{" · " + h(who) if who else ""} · ลบเมื่อ {when.day} {TH_M[when.month - 1]} '
+                            f'{when:%H:%M}</small>', unsafe_allow_html=True)
+                if b2.button("กู้คืน", key=f"restore_{t['id']}", width="stretch"):
+                    restore_from_trash(t["src"], t["id"])
+                    st.session_state["msg"] = f"กู้คืน {x['item']} แล้ว"
+                    st.rerun()
