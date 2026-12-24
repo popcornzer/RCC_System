@@ -1,9 +1,28 @@
+# สีตามโหมดมืด/สว่างของเครื่อง (ค่าต้องตรงกับตัวแปรสีใน CSS ของ app.py)
 [theme]
-base = "light"
-primaryColor = "#2563eb"
-backgroundColor = "#f0f9ff"
-secondaryBackgroundColor = "#ffffff"
-textColor = "#0f172a"
+font = "Anuphan:https://fonts.googleapis.com/css2?family=Anuphan:wght@300;400;500;600;700&display=swap"
+baseRadius = "14px"
+buttonRadius = "full"
+
+[theme.light]
+primaryColor = "#1546c0"
+backgroundColor = "#eef3fb"
+secondaryBackgroundColor = "#eef3fb"
+textColor = "#0b1b3a"
+linkColor = "#1546c0"
+borderColor = "#e4eaf5"
+dataframeHeaderBackgroundColor = "#ffffff"
+chartCategoricalColors = ["#1546c0"]
+
+[theme.dark]
+primaryColor = "#9ccbff"
+backgroundColor = "#0a1020"
+secondaryBackgroundColor = "#1c2641"
+textColor = "#eef3fb"
+linkColor = "#9ccbff"
+borderColor = "#222d48"
+dataframeHeaderBackgroundColor = "#131b30"
+chartCategoricalColors = ["#9ccbff"]
 
 [client]
 toolbarMode = "minimal"
