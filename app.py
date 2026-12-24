@@ -12,6 +12,7 @@ import streamlit as st
 
 from carry import pair_bills, period_for, plan_carry, prev_period, spend_total, split_amounts
 from export import build_pdf, build_xlsx
+from mascot import mascot_html
 
 st.set_page_config(page_title="RCC Tracker", page_icon="⚡", layout="centered",
                    initial_sidebar_state="collapsed")
@@ -93,7 +94,7 @@ button[data-testid="stBaseButton-primary"] p, button[data-testid="stBaseButton-p
 .ring-in b small {font-size:20px;} .ring-in b.long {font-size:32px;}
 /* น้องออม มาสคอตในวงแหวน */
 .om {position:absolute; left:0; right:0; bottom:14px; text-align:center; line-height:0; pointer-events:none;}
-.om svg {display:inline-block; transform-origin:50% 100%; animation:om-bob 2.6s ease-in-out infinite;}
+.om svg {display:inline-block; overflow:visible; transform-origin:50% 100%; animation:om-bob 2.6s ease-in-out infinite;}
 @keyframes om-bob {0%,100% {transform:none;} 50% {transform:translateY(-2px) scale(.985,1.02);}}
 @media (prefers-reduced-motion: reduce) {.om svg {animation:none;}}
 .neg {color:var(--neg) !important;}
@@ -546,31 +547,6 @@ pop = df.loc[df["name"] == "Pop", "amount"].sum()
 remain = salary - pop
 
 
-def mascot_html(left, base):
-    """น้องออม: ยิ้ม (เหลือ 20% ขึ้นไป) · กังวล (น้อยกว่า 20%) · ร้องไห้ (ใช้เกิน)"""
-    left = round(float(left), 2)
-    ink = 'stroke="#17443c" stroke-linecap="round" fill="none"'
-    dots = '<circle cx="24" cy="37" r="2.6" fill="#17443c"/><circle cx="40" cy="37" r="2.6" fill="#17443c"/>'
-    if left < 0:
-        tilt, mouth = 62, "M28.5 45q3.5-3.5 7 0"
-        face = (f'<path d="M20.5 36q3.5 3.5 7 0M36.5 36q3.5 3.5 7 0" stroke-width="2.2" {ink}/>'
-                '<path d="M23 41q3 5 0 6.5q-3-1.5 0-6.5zM41 41q3 5 0 6.5q-3-1.5 0-6.5z" fill="#6bb8f2"/>')
-    elif base > 0 and left / base < 0.2:
-        tilt, mouth = 14, "M29 43.5h6"
-        face = (dots + f'<path d="M20 31l6-1.5M44 31l-6-1.5" stroke-width="1.8" {ink}/>'
-                '<path d="M49 24q4 5 0 7q-4-2 0-7z" fill="#6bb8f2"/>')
-    else:
-        tilt, mouth, face = 0, "M28 41.5q4 4.5 8 0", dots
-    return ('<div class="om"><svg width="50" height="50" viewBox="0 0 64 64" aria-hidden="true">'
-            f'<g transform="rotate({tilt} 32 17)"><path d="M32 19V11" stroke="#3f9d5d" stroke-width="2.6"/>'
-            '<path d="M32 12Q22 12 20 3Q31 2 32 12z" fill="#5cbf74"/><path d="M32 12Q33 4 43 5Q42 13 32 12z" fill="#84d68f"/></g>'
-            '<ellipse cx="25" cy="59" rx="5" ry="3" fill="#4fae96"/><ellipse cx="39" cy="59" rx="5" ry="3" fill="#4fae96"/>'
-            '<path d="M32 17C45 17 54 29 54 41C54 53 45 59 32 59S10 53 10 41C10 29 19 17 32 17z" fill="#8fdcc6"/>'
-            '<ellipse cx="32" cy="50" rx="11" ry="7" fill="#d9f5ec"/>'
-            '<circle cx="18" cy="42" r="3" fill="#ff9e8f" opacity=".75"/><circle cx="46" cy="42" r="3" fill="#ff9e8f" opacity=".75"/>'
-            f'{face}<path d="{mouth}" stroke-width="2.2" {ink}/></svg></div>')
-
-
 def ring_html(label, left, base, empty, extra=""):
     """วงแหวน: เส้นสี = สัดส่วนที่ยังเหลือ · เกินหรือฐานเป็น 0 = วงว่าง"""
     left = round(float(left), 2)
@@ -709,7 +685,7 @@ with tab1:
             note = [x for x in ("งวดปัจจุบัน" if period == default_p else "",
                                 "ล็อกฐานเงินเดือนแล้ว" if saved else "ยังไม่ล็อกฐานเงินเดือน") if x]
             st.markdown(ring_html("เงินเดือนคงเหลือ", remain, salary, "ยังไม่ได้ตั้งฐานเงินเดือน",
-                                  mascot_html(remain, salary))
+                                  mascot_html(remain, salary, today_th()))
                         + f'<div class="ring-note">{f"""<span class="only-m">ฐาน ฿{short(salary)} · </span>""" if salary > 0 else ""}'
                         + f'{" · ".join(note)}</div>'
                         + f'<div class="trio"><div><b>{short(pop)}</b><span>ยอด Pop</span></div>'
