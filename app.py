@@ -4,12 +4,13 @@ import re
 from datetime import datetime, timedelta, timezone
 from html import escape as h
 
+import altair as alt
 import pandas as pd
 import psycopg2
 import psycopg2.extras
 import streamlit as st
 
-from carry import period_for, plan_carry, prev_period, spend_total, split_amounts
+from carry import pair_bills, period_for, plan_carry, prev_period, spend_total, split_amounts
 from export import build_pdf, build_xlsx
 
 st.set_page_config(page_title="RCC Tracker", page_icon="⚡", layout="centered",
@@ -26,131 +27,165 @@ def today_th():
     return datetime.now(TZ).date()
 
 
-PCLS = {"Pop": "pop", "Tim": "tim", "Mom": "mom", "k-bank": "kb", "EXAT": "ex"}
-
 CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap');
-.stApp, .stApp p, .stApp label, .stApp button, .stApp input, .stApp textarea,
-.stApp h1, .stApp h2, .stApp h3 {font-family:'Inter','Noto Sans Thai',sans-serif;}
-.stApp {background:#f5f7fb !important;}
+:root {
+  --bg:#eef3fb; --card:#ffffff; --nav:#ffffff; --field:#eef3fb; --line:#e4eaf5; --text:#0b1b3a; --muted:#54627f;
+  --accent:#1546c0; --on-accent:#ffffff; --track:#d3deef; --neg:#c0262d; --shadow:0 6px 24px rgba(11,27,58,.12);}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg:#0a1020; --card:#131b30; --nav:#1b2540; --field:#1c2641; --line:#222d48; --text:#eef3fb; --muted:#a3b1cb;
+    --accent:#9ccbff; --on-accent:#0a1020; --track:#1e2942; --neg:#ff9a9a; --shadow:0 6px 24px rgba(0,0,0,.4);}
+}
+.stApp {background:var(--bg) !important; color:var(--text); font-variant-numeric:tabular-nums;}
 #MainMenu, footer {visibility:hidden;}
 header[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecoration"],
 [data-testid="stStatusWidget"] {display:none !important;}
-.block-container {padding:0 .8rem 7rem !important; max-width:720px;}
-div[data-baseweb="popover"] {z-index:1000002 !important;}
+.block-container {padding:0 14px calc(120px + env(safe-area-inset-bottom)) !important; max-width:720px;}
+.only-d {display:none;}
+[data-testid="stElementContainer"]:has(style) {display:none;}
+[data-testid="stLayoutWrapper"]:has(> .st-key-fab) {position:absolute;}
+[data-testid="stMarkdownContainer"]:has(> .ring, > .count, > .ph, > details) {margin-bottom:0 !important;}
+.stCheckbox label > span + div, [data-testid="stRadioOption"] > span + div > div:first-child {box-shadow:0 0 0 1.5px var(--muted);}
+.stCheckbox:not(:has([role="switch"])) label > span + div {border-radius:5px;}
+.stMultiSelect [role="row"], .stMultiSelect [role="row"] *, .stMultiSelect [data-tag], .stMultiSelect [data-tag] * {color:var(--on-accent) !important;}
+button[data-variant="pills"][aria-checked="true"], button[data-variant="pills"][aria-checked="true"] p {background:var(--accent) !important; color:var(--on-accent) !important; border-color:var(--accent);}
+.st-key-pa_new_income button, .st-key-pa_new_expense button {background:var(--card) !important;}
+.stApp h3 {font-size:17px; font-weight:600; padding:0 0 6px;}
+button[data-testid="stBaseButton-secondary"], button[data-testid="stBaseButton-secondaryFormSubmit"] {background:var(--field); border-color:var(--line);}
+button[data-testid="stBaseButton-primary"], button[data-testid="stBaseButton-primaryFormSubmit"],
+button[data-testid="stBaseButton-primary"] p, button[data-testid="stBaseButton-primaryFormSubmit"] p {color:var(--on-accent) !important;}
+[data-testid="stDialog"] [role="dialog"] {background:var(--card);}
 
-/* ช่องกรอก/เลือก สไตล์เรียบ */
-[data-baseweb="select"] > div, [data-baseweb="input"], .stTextInput input, .stNumberInput input {
-  border-radius:12px !important; border-color:#e3e8f0 !important; background:#fff !important; box-shadow:none !important;}
+/* แถบบน: เลือกงวด */
+[data-testid="stLayoutWrapper"]:has(> .st-key-topbar) {position:sticky; top:0; z-index:90; background:var(--bg);
+  margin:0 -14px; padding:10px 22px 6px; width:calc(100% + 28px) !important; max-width:none;}
+.st-key-topbar .stSelectbox {width:114px;}
+.st-key-topbar .stSelectbox [role="group"] {background:none; border:none !important; box-shadow:none !important; padding:0; min-height:44px; align-items:center;}
+.st-key-topbar input {font-size:16px; font-weight:500; padding:0; color:var(--text); text-overflow:clip;}
+.st-key-topbar .stSelectbox button {color:var(--accent);}
 
-/* แถวที่ต้องอยู่บรรทัดเดียวกันแม้บนมือถือ */
-.st-key-topbar [data-testid="stHorizontalBlock"],
-div[class*="st-key-row_"] [data-testid="stHorizontalBlock"] {
-  flex-direction:row !important; flex-wrap:nowrap !important; gap:.4rem !important; align-items:center;}
-.st-key-topbar [data-testid="stColumn"],
-div[class*="st-key-row_"] [data-testid="stColumn"] {min-width:0 !important;}
-.st-key-topbar [data-testid="stColumn"]:first-child {flex:0 0 34% !important; width:34% !important;}
-.st-key-topbar [data-testid="stColumn"]:last-child {flex:1 1 0 !important; width:auto !important;}
-div[class*="st-key-row_"] [data-testid="stColumn"]:first-child {flex:1 1 auto !important; width:auto !important;}
-div[class*="st-key-row_"] [data-testid="stColumn"]:not(:first-child) {flex:0 0 40px !important; width:40px !important;}
+/* เมนูหลัก (st.tabs): มือถือติดล่าง */
+.st-key-nav > div > [role="tablist"], .st-key-nav [role="tablist"] {position:fixed; z-index:100; left:14px; right:84px;
+  bottom:calc(22px + env(safe-area-inset-bottom)); height:60px; border-radius:30px; background:var(--nav); padding:0 8px;
+  box-shadow:var(--shadow); display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:center; gap:0; border:none; overflow:visible;}
+.st-key-nav [role="tab"] {height:48px; padding:0; margin:0; justify-content:center; border-radius:24px; color:var(--muted); border:none;}
+.st-key-nav [role="tab"] p {font-size:13px; font-weight:400; white-space:nowrap;}
+.st-key-nav [role="tab"][aria-selected="true"], .st-key-nav [role="tab"][aria-selected="true"] p {color:var(--accent); font-weight:600;}
+.st-key-nav .react-aria-SelectionIndicator, .st-key-nav [role="tablist"]::before, .st-key-nav [role="tablist"]::after {display:none !important;}
+.st-key-nav [data-testid="stTabPanel"] {padding-top:0;}
 
-/* แถบเลือกปี/งวด ติดบนสุดเสมอ */
-.st-key-topbar, [data-testid="stLayoutWrapper"]:has(> .st-key-topbar) {
-  position:sticky; top:0; z-index:90; background:#f5f7fb; padding:.55rem .8rem .4rem; margin:0 -.8rem;}
-.st-key-topbar [data-baseweb="select"] > div {min-height:44px; border:1px solid #e3e8f0 !important;}
+/* ปุ่มเพิ่มรายการ */
+.st-key-fab {position:fixed !important; z-index:101; right:14px; bottom:calc(22px + env(safe-area-inset-bottom)); width:60px !important;}
+.st-key-fab button {width:60px; height:60px; border:none; border-radius:30px; background:var(--accent); color:var(--on-accent); padding:0;
+  box-shadow:var(--shadow);}
+.st-key-fab button:hover, .st-key-fab button:focus {background:var(--accent); color:var(--on-accent);}
+.st-key-fab [data-testid="stIconMaterial"] {font-size:30px; color:var(--on-accent);}
+.st-key-fab [data-testid="stMarkdownContainer"] {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);}
 
-/* การ์ดรายการ (มือถือ) */
-div[class*="st-key-row_"] {background:#fff; border:1px solid #e8ecf4; border-radius:16px; padding:10px 12px; margin-bottom:8px;}
-div[class*="st-key-row_"] button {min-height:34px; width:34px; padding:0; border-radius:10px; border:1px solid #e3e8f0; background:#fff;}
+/* วงแหวน */
+.ring {position:relative; width:256px; height:256px; margin:0 auto;}
+.ring svg {display:block;} .ring circle {fill:none; stroke-width:7;}
+.ring .t {stroke:var(--track);} .ring .v {stroke:var(--accent); stroke-linecap:round;}
+.ring-in {position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center;}
+.ring-in span {font-size:14px; color:var(--muted);} .ring-in em {font-style:normal; font-size:14px; color:var(--accent);}
+.ring-in b {font-size:42px; line-height:1.25; font-weight:400; letter-spacing:-.01em; white-space:nowrap;}
+.ring-in b small {font-size:20px;} .ring-in b.long {font-size:32px;}
+.neg {color:var(--neg) !important;}
+.ring-note {text-align:center; font-size:13px; color:var(--muted); margin-top:8px;}
+.trio {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); text-align:center; margin:14px 8px 0;}
+.trio.plan {margin-bottom:14px;}
+.trio b {display:block; font-size:17px; font-weight:500;} .trio span {font-size:13px; color:var(--muted);}
+
+/* ยอดบัตร / ยอดรายคน */
+.tot {margin-top:28px;} .tot-h {display:flex; justify-content:space-between; font-size:15px; font-weight:500;}
+.tot-h small {color:var(--muted); font-weight:400; font-size:13px;}
+.tot-r {display:flex; justify-content:space-between; gap:8px; font-size:14px; color:var(--muted);}
+.bar {margin-top:12px;} .bar i {display:block; margin-top:5px; height:4px; border-radius:2px; background:var(--track);}
+.bar i u {display:block; height:4px; border-radius:2px; background:var(--accent);}
+.duo {margin-top:8px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 28px;}
+details.side-m {background:var(--card); border-radius:22px; padding:0 18px; border:none;}
+details.side-m summary {min-height:48px; display:flex; align-items:center; justify-content:space-between; font-size:15px; font-weight:500; cursor:pointer; list-style:none; padding:0;}
+details.side-m summary::-webkit-details-marker {display:none;}
+details.side-m summary::after {content:""; width:7px; height:7px; border:solid var(--accent); border-width:0 1.8px 1.8px 0; transform:rotate(45deg); margin-right:4px;}
+details.side-m[open] summary::after {transform:rotate(225deg);}
+details.side-m .tot {margin:6px 0 18px;}
+
+/* การ์ด */
+.st-key-txcard, div[class*="st-key-card_"] {background:var(--card); border-radius:22px; padding:6px 18px;}
+div[class*="st-key-card_"] {padding:18px;}
+.st-key-txcard {gap:0 !important;} div[class*="st-key-card_plang_"] {gap:0 !important; padding:12px 18px 10px;}
+.count {font-size:13px; color:var(--muted); padding:10px 0 4px;}
+
+/* ค้นหา + ตัวกรอง: มือถือซ่อนไว้หลังไอคอนแว่นขยาย */
+.st-key-search_btn {position:fixed !important; z-index:91; top:10px; right:max(11px, calc(50vw - 349px)); width:44px !important;}
+.st-key-search_btn button {width:44px; height:44px; padding:0; border:none; background:none; color:var(--text);}
+.st-key-search_btn [data-testid="stIconMaterial"] {font-size:24px;}
+.st-key-search_btn [data-testid="stMarkdownContainer"] {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);}
+.st-key-filters_off {display:none !important;}
+[data-testid="stLayoutWrapper"]:has(> .st-key-filters_on) {position:sticky; top:60px; z-index:80; background:var(--card); padding:10px 0;}
+.st-key-filters_on {display:grid !important; grid-template-columns:1fr 1fr; gap:8px !important;}
+.st-key-filters_on > *:first-child {grid-column:1/-1;}
+div[class*="st-key-filters_"] [role="group"], div[class*="st-key-filters_"] [data-testid="stTextInputRootElement"] {
+  background:var(--field); border-color:transparent; border-radius:22px; min-height:44px;}
+div[class*="st-key-filters_"] .stSelectbox button {color:var(--accent);}
+
+/* แถวรายการ */
+div[class*="st-key-row_"] {border-bottom:1px solid var(--line); padding:10px 0;}
 div[class*="st-key-row_"] [data-testid="stMarkdownContainer"] {margin-bottom:0 !important;}
-.tx {display:grid; grid-template-columns:1fr auto; grid-template-areas:"main amt" "meta meta"; gap:2px 8px; align-items:start;}
-.tx-main {grid-area:main; min-width:0;} .tx-amt {grid-area:amt;} .tx-meta {grid-area:meta; display:flex; flex-wrap:wrap; gap:4px; margin-top:4px;}
-.tx-date {display:none; grid-area:date;}
-.tx-title {font-weight:500; font-size:.95rem; color:#0f172a; word-break:break-word;}
-.tx-amt {font-weight:600; font-size:.98rem; color:#1d4ed8; white-space:nowrap; text-align:right;}
-.tx-desc {color:#94a3b8; font-size:.72rem; margin-top:3px;}
+div[class*="st-key-row_"] [data-testid="stHorizontalBlock"] {flex-direction:row !important; flex-wrap:nowrap !important; gap:2px !important; align-items:center;}
+div[class*="st-key-row_"] [data-testid="stColumn"] {min-width:0 !important;}
+div[class*="st-key-row_"] [data-testid="stColumn"]:first-child {flex:1 1 auto !important; width:auto !important;}
+div[class*="st-key-row_"] [data-testid="stColumn"]:last-child {flex:0 0 44px !important; width:44px !important; margin:-6px -14px -6px 0;}
+div[class*="st-key-row_"] button {width:44px; min-height:44px; height:44px; padding:0; border:none; background:none; color:var(--muted);}
+[data-testid="stLayoutWrapper"]:last-child > div[class*="st-key-row_"] {border-bottom:none;}
+.tx {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 10px; align-items:center;}
+.tx-title {font-size:16px; font-weight:500; line-height:1.45; overflow-wrap:anywhere;}
+.tx-sub, .tx-desc {font-size:13px; line-height:1.5; color:var(--muted); overflow-wrap:anywhere;}
+.tx-amt {font-size:16px; font-weight:500; white-space:nowrap; text-align:right;}
+.tag {color:var(--accent); font-size:13px; font-weight:400;}
 .th {display:none;}
-.chip {border-radius:999px; padding:1px 8px; font-size:.68rem; background:#f1f5f9; color:#475569;}
-.chip.card {background:#eef2ff; color:#4338ca;}
-.chip.inst {background:#fff4e0; color:#b45309;}
-.chip.p-pop {background:#e0f2fe; color:#0369a1;}
-.chip.p-tim {background:#ede9fe; color:#6d28d9;}
-.chip.p-mom {background:#d1fae5; color:#047857;}
-.chip.p-kb {background:#ffedd5; color:#c2410c;}
-.chip.p-ex {background:#e2e8f0; color:#334155;}
-.txh {display:flex; justify-content:space-between; align-items:baseline; margin:.2rem 0 .5rem;}
-.txh b {font-size:1.02rem;} .txh small {color:#94a3b8; font-size:.78rem;}
+.ph {display:flex; justify-content:space-between; font-size:15px; font-weight:600; padding-bottom:4px;} .ph .tag {margin-left:6px;}
 
-/* ช่องค้นหา + ตัวกรอง */
-.st-key-filters {display:grid !important; grid-template-columns:1fr 1fr; gap:.5rem !important; margin-bottom:.5rem;}
-.st-key-filters > *:first-child {grid-column:1/-1;}
-
-/* การ์ดสรุปด้านบน */
-.hero {background:linear-gradient(135deg,#2f6bed,#2563eb); color:#fff; border-radius:22px; padding:20px 22px;
-  box-shadow:0 12px 28px rgba(37,99,235,.22); margin:.5rem 0 .8rem; position:relative; overflow:hidden;}
-.hero::after {content:""; position:absolute; right:-70px; bottom:-90px; width:260px; height:260px; border-radius:50%;
-  background:rgba(255,255,255,.07); pointer-events:none;}
-.hero-top {display:flex; justify-content:space-between; align-items:center; font-size:.85rem;}
-.hero-pill {background:rgba(255,255,255,.18); border:1px solid rgba(255,255,255,.3); border-radius:999px; padding:2px 10px; font-size:.75rem;}
-.hero-label {font-size:.8rem; opacity:.88; margin-top:10px;}
-.hero-amt {font-size:2.1rem; font-weight:700; line-height:1.15;}
-.hero-grid {display:grid; grid-template-columns:repeat(3,1fr); gap:0; margin-top:14px;}
-.hero-grid div {padding:0 10px; border-left:1px solid rgba(255,255,255,.25);}
-.hero-grid div:first-child {padding-left:0; border-left:none;}
-.hero-grid small {display:block; font-size:.68rem; opacity:.85;}
-.hero-grid b {font-size:.9rem; font-weight:600;}
-.stats {display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:.5rem 0 .8rem;}
-.stat {background:#fff; border:1px solid #e8ecf4; border-radius:18px; padding:14px 16px; display:flex; flex-direction:column; justify-content:space-between; gap:8px;}
-.stat small {color:#64748b; font-size:.76rem;} .stat b {font-size:1.25rem; font-weight:700; color:#0f172a;} .stat span {color:#94a3b8; font-size:.7rem;}
-.sec {font-size:.78rem; font-weight:600; color:#64748b; margin:.7rem 0 .3rem;}
-
-/* การ์ดรายการยอด (บัตร/บุคคล) */
-.lcard {background:#fff; border:1px solid #e8ecf4; border-radius:18px; padding:14px 16px 8px; margin-bottom:12px;}
-.lcard h4 {margin:0 0 4px; font-size:.95rem; font-weight:600;}
-.lrow {display:flex; justify-content:space-between; gap:8px; padding:9px 0; border-top:1px solid #f1f4f9; font-size:.88rem;}
-.lrow small {color:#94a3b8; margin-left:4px;} .lrow b {font-weight:600; white-space:nowrap;}
-.lgrid {display:grid; grid-template-columns:1fr 1fr; column-gap:18px;}
-
-/* แท็บแผนปี */
-.ph {display:flex; justify-content:space-between; align-items:center; margin:14px 2px 6px; font-size:1rem;}
-.ph b {color:#0f172a;} .ph span {font-weight:600; color:#1d4ed8;}
-.ptag {font-size:.7rem; border-radius:999px; padding:1px 9px; margin-left:6px; font-weight:500;}
-.ptag.inc {background:#d1fae5; color:#047857;} .ptag.exp {background:#e0e7ff; color:#3730a3;}
-.pbar {height:8px; border-radius:9px; background:rgba(255,255,255,.25); margin-top:14px; overflow:hidden;}
-.pbar i {display:block; height:100%; background:#fff;}
-
-/* ปุ่มเพิ่มรายการลอยกลางล่าง */
-.st-key-fab {position:fixed !important; left:50%; transform:translateX(-50%);
-  bottom:calc(18px + env(safe-area-inset-bottom)); z-index:100; width:auto !important;}
-.st-key-fab button {background:#2563eb; border:none; border-radius:999px;
-  padding:.7rem 1.3rem; box-shadow:0 10px 24px rgba(37,99,235,.4);}
-.st-key-fab button p {color:#fff !important; font-weight:600; font-size:1.02rem; margin:0;}
-
-/* ===== หน้าจอคอม (กว้าง ≥ 1000px) ===== */
-@media (min-width:1000px) {
-  .block-container {max-width:1240px !important;}
-  .st-key-topbar [data-testid="stHorizontalBlock"] {max-width:440px;}
-  .st-key-side, .st-key-plan_side {position:sticky; top:84px;}
-  .st-key-fab {left:auto !important; right:40px; transform:none !important;}
-  .hero {padding:24px 28px; min-height:178px; margin-top:0;} .hero-amt {font-size:2.5rem;}
-  .stats {margin-top:0; height:calc(100% - .8rem);} .stat {padding:18px 20px;} .stat b {font-size:1.7rem;}
-  /* ตารางรายการ */
-  .st-key-txcard {background:#fff; border:1px solid #e8ecf4; border-radius:20px; padding:18px 22px 10px;}
-  .st-key-filters {grid-template-columns:2fr 1fr 1fr;} .st-key-filters > *:first-child {grid-column:auto;}
-  .st-key-txcard div[class*="st-key-row_"] {background:none; border:none; border-bottom:1px solid #eef1f6; border-radius:0; padding:8px 0; margin:0;}
-  .tx {grid-template-columns:1.7fr 1.5fr .8fr .9fr; grid-template-areas:"main meta date amt"; gap:12px; align-items:center;}
-  .tx-meta {margin-top:0;} .tx-date {display:block; color:#94a3b8; font-size:.8rem;} .only-m {display:none;}
-  .th {display:grid; grid-template-columns:1.7fr 1.5fr .8fr .9fr; gap:12px; padding:8px 94px 8px 0;
-       border-bottom:1px solid #eef1f6; color:#94a3b8; font-size:.72rem; font-weight:600;}
-  .th span:last-child {text-align:right;}
-}
-/* จอกลาง: ซ้อนเป็นคอลัมน์เดียว */
+/* จอกลาง/มือถือ: คอลัมน์เดียว */
 @media (max-width:999px) {
-  .st-key-main_cols [data-testid="stHorizontalBlock"], .st-key-plan_cols [data-testid="stHorizontalBlock"],
-  .st-key-top_cols [data-testid="stHorizontalBlock"] {flex-wrap:wrap !important;}
-  .st-key-main_cols [data-testid="stColumn"], .st-key-plan_cols [data-testid="stColumn"],
-  .st-key-top_cols [data-testid="stColumn"] {flex:1 1 100% !important; width:100% !important; min-width:100% !important;}
+  .st-key-main_cols > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"], .st-key-main_cols > [data-testid="stHorizontalBlock"],
+  .st-key-plan_cols > [data-testid="stLayoutWrapper"] > [data-testid="stHorizontalBlock"], .st-key-plan_cols > [data-testid="stHorizontalBlock"] {flex-direction:column !important;}
+  .st-key-main_cols [data-testid="stHorizontalBlock"]:not(div[class*="st-key-row_"] *) > [data-testid="stColumn"],
+  .st-key-plan_cols [data-testid="stHorizontalBlock"]:not(div[class*="st-key-row_"] *) > [data-testid="stColumn"] {flex:1 1 auto !important; width:100% !important; min-width:0 !important;}
+}
+/* จอคอม */
+@media (min-width:1000px) {
+  .only-d {display:inline;} .only-m {display:none !important;}
+  .block-container {max-width:1320px !important; padding:0 40px 40px !important;}
+  [data-testid="stLayoutWrapper"]:has(> .st-key-topbar) {margin:0 -40px; padding:24px 40px 20px; width:calc(100% + 80px) !important;}
+  .st-key-topbar .stSelectbox {width:178px;}
+  .st-key-topbar .stSelectbox [role="group"]::before {content:"งวด"; font-size:20px; font-weight:500; margin-right:8px;}
+  .st-key-topbar input {font-size:20px;}
+  .st-key-nav > div > [role="tablist"], .st-key-nav [role="tablist"] {top:24px; bottom:auto; left:50%; right:auto; transform:translateX(-50%); height:48px;
+    border-radius:24px; display:flex; box-shadow:none;}
+  .st-key-nav [role="tab"] {height:44px; padding:0 16px;} .st-key-nav [role="tab"] p {font-size:15px;}
+  .st-key-fab {top:24px; bottom:auto; right:max(40px, calc(50vw - 620px)); width:auto !important;}
+  .st-key-fab button {width:auto; height:48px; border-radius:24px; padding:0 24px; box-shadow:none;}
+  .st-key-fab span:has(> [data-testid="stIconMaterial"]) {display:none;}
+  .st-key-fab [data-testid="stMarkdownContainer"] {position:static; width:auto; height:auto; clip-path:none;}
+  .st-key-fab button p {font-size:16px; font-weight:600;}
+  [data-testid="stLayoutWrapper"]:has(> .st-key-side), [data-testid="stLayoutWrapper"]:has(> .st-key-plan_side) {position:sticky; top:96px;}
+  [data-testid="stColumn"]:has(.st-key-side), [data-testid="stColumn"]:has(.st-key-plan_side) {flex:0 0 300px !important; width:300px !important; min-width:300px !important;}
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-side), [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-plan_side) {flex-wrap:nowrap !important;}
+  .st-key-main_cols [data-testid="stColumn"]:not(:has(.st-key-side)):has(.st-key-txcard, .st-key-card_empty), .st-key-plan_cols [data-testid="stColumn"]:has(.st-key-pa_new_income):has(.st-key-pa_new_expense) {flex:1 1 0 !important; min-width:0 !important;}
+  .trio:not(.plan), .st-key-search_btn {display:none !important;}
+  .st-key-txcard {padding:20px 24px 12px;} .count {padding:14px 8px;}
+  [data-testid="stLayoutWrapper"]:has(> .st-key-filters_on) {position:static; padding:0;}
+  .st-key-filters_on, .st-key-filters_off {display:grid !important; grid-template-columns:minmax(0,1fr) 150px 150px; gap:10px !important;}
+  .st-key-filters_on > *:first-child {grid-column:auto;}
+  .st-key-txcard .tx, .th {display:grid; grid-template-columns:32fr 18fr 17fr 11fr 15fr; gap:0 16px;}
+  .st-key-txcard div[class*="st-key-row_"] {padding:8px 0 8px 8px;}
+  .st-key-txcard .tx .only-d {display:block; font-size:14px;} .st-key-txcard .tx .tag.only-d {display:inline; font-size:13px;}
+  .tx .dt {color:var(--muted);}
+  .th {padding:0 32px 10px 8px; border-bottom:1px solid var(--line); color:var(--muted); font-size:13px; font-weight:500;}
+  .th span:last-child {text-align:right;}
+  .st-key-settings {max-width:760px; margin:0 auto;}
 }
 </style>
 """
@@ -209,6 +244,15 @@ def plabel(p):
         return p
 
 
+def tlabel(p):
+    """ชื่องวดที่แสดงในแอป: '2027-01' -> 'ม.ค. 2570' (plabel ใช้กับไฟล์ส่งออก)"""
+    try:
+        y, m = p.split("-")
+        return f"{TH_M[int(m) - 1]} {int(y) + 543}"
+    except Exception:
+        return p
+
+
 def has(x):
     return x is not None and not pd.isna(x)
 
@@ -223,6 +267,17 @@ def dash(x):
 
 def money(x):
     return f"฿{x:,.2f}"
+
+
+def short(x):
+    """มีลูกน้ำ แสดงสตางค์เฉพาะเมื่อมีเศษ"""
+    x = round(float(x), 2)
+    return f"{x:,.0f}" if x == int(x) else f"{x:,.2f}"
+
+
+def line(x):
+    """ข้อความหลายบรรทัด -> บรรทัดเดียว และ escape ก่อนใส่ใน HTML"""
+    return h(" ".join(str(x or "").split()))
 
 
 def inst_txt(no, tot):
@@ -285,13 +340,11 @@ years = sorted({int(p[:4]) for p in db_periods if p[:4].isdigit()}
 all_periods = sorted({f"{y}-{m:02d}" for y in years for m in range(1, 13)} | db_periods)
 nav = st.session_state.get("nav_ver", 0)      # เปลี่ยนค่านี้เพื่อให้ช่องเลือกกลับไปที่งวดปัจจุบันใหม่
 with st.container(key="topbar"):
-    cy, cp = st.columns([1, 2])
-    year = cy.selectbox("ปี", years, index=years.index(int(default_p[:4])), key=f"year_{nav}",
-                        label_visibility="collapsed")
-    periods_y = [f"{year}-{m:02d}" for m in range(1, 13)]
-    period = cp.selectbox("งวด", periods_y, key=f"period_{year}_{nav}", label_visibility="collapsed",
-                          format_func=lambda p: f"งวด {MONTHS[int(p[5:]) - 1]}",
-                          index=periods_y.index(default_p) if default_p in periods_y else 0)
+    pick = [f"{y}-{m:02d}" for y in years for m in range(1, 13)]
+    period = st.selectbox("งวด", pick, key=f"period_{nav}", label_visibility="collapsed", format_func=tlabel,
+                          filter_mode=None, index=pick.index(default_p))
+year = int(period[:4])
+periods_y = [f"{year}-{m:02d}" for m in range(1, 13)]
 
 # ---------- ฐานเงินเดือนแยกรายงวด ----------
 exact = run("SELECT salary::float AS s FROM period_salary WHERE period=%s", (period,), fetch=True)
@@ -346,11 +399,11 @@ def do_carry():
             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             [(period, n["date"], n["item"], n["type"], n["name"], n["amount"], n["description"],
               n["inst_no"], n["inst_total"], n["recurring"]) for n in new], many=True)
-    st.session_state["msg"] = f"ยกมา {len(new)} รายการจาก {plabel(prev_p)}"
+    st.session_state["msg"] = f"ยกมา {len(new)} รายการจาก {tlabel(prev_p)}"
     st.rerun()
 
 
-@st.dialog("➕ เพิ่มรายการ")
+@st.dialog("เพิ่มรายการ")
 def add_dialog():
     r = run("SELECT value FROM settings WHERE key='last_add'", fetch=True)
     last = json.loads(r[0]["value"]) if r else {}
@@ -366,7 +419,7 @@ def add_dialog():
         d = st.date_input("วันที่จ่ายจริง", today_th())
         with st.expander("ตัวเลือกเพิ่มเติม (งวด / ผ่อน / หมายเหตุ)"):
             per_sel = st.selectbox("งวดตัดยอด", ["auto"] + all_periods, index=0,
-                                   format_func=lambda p: "อัตโนมัติ (ตามวันตัดบัตร)" if p == "auto" else plabel(p))
+                                   format_func=lambda p: "อัตโนมัติ (ตามวันตัดบัตร)" if p == "auto" else tlabel(p))
             i1, i2 = st.columns(2)
             inst_no = i1.number_input("ผ่อน/เก็บ งวดที่ (0 = ไม่มี)", 0, 999, 0)
             inst_total = i2.number_input("จากทั้งหมด (0 = ไม่กำหนด)", 0, 999, 0)
@@ -399,7 +452,7 @@ def add_dialog():
                 keep = {"type": typ or last.get("type"), "name": who if (who and not split) else last.get("name")}
                 run("INSERT INTO settings (key,value) VALUES ('last_add',%s) "
                     "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", (json.dumps(keep),))
-                st.session_state["msg"] = f"บันทึกแล้ว → งวด {plabel(per)}"
+                st.session_state["msg"] = f"บันทึกแล้ว → งวด {tlabel(per)}"
                 st.rerun()
 
 
@@ -411,7 +464,7 @@ def record_form(rec):
         no_date = c01.checkbox("ไม่ระบุวันที่", value=not has(rec["date"]), key=f"{k}_nd")
         p_default = rec["period"] if rec["period"] in all_periods else period
         per = st.selectbox("งวดตัดยอด", all_periods, index=all_periods.index(p_default),
-                           format_func=plabel, key=f"{k}_p")
+                           format_func=tlabel, key=f"{k}_p")
         amount = st.number_input("จำนวนเงิน (฿)", min_value=0.0, step=1.0, format="%.2f",
                                  value=float(rec["amount"]), key=f"{k}_a")
         item = st.text_input("รายการ", rec["item"], key=f"{k}_i")
@@ -439,21 +492,42 @@ def record_form(rec):
                 st.rerun()
 
 
-@st.dialog("✏️ แก้ไขรายการ")
-def edit_dialog(rec):
-    record_form(rec)
+def row_label(r):
+    who = [x for x in (r["type"], r["name"]) if x and x.strip() not in ("", "-")]
+    return f"{' · '.join(who) or r['item']} {money(r['amount'])}"
 
 
-@st.dialog("🗑️ ยืนยันการลบ")
-def delete_dialog(rec):
-    st.warning(f"ลบ: {rec['item']}  {money(rec['amount'])}\n\nกู้คืนได้ที่แท็บ ตั้งค่า → ถังขยะ")
+@st.dialog("แก้ไขรายการ")
+def edit_dialog(recs):
+    """recs = แถวของบิลเดียวกัน (แถวยอดบัตรก่อน ตามด้วยแถวรายคน)"""
+    i = 0
+    if len(recs) > 1:
+        i = st.selectbox("บิลแบ่งจ่าย เลือกแถวที่จะแก้", range(len(recs)), format_func=lambda n: row_label(recs[n]))
+        st.caption("แก้ยอดแถวหนึ่ง แถวอื่นไม่เปลี่ยนตาม")
+    record_form(recs[i])
+
+
+@st.dialog("ยืนยันการลบ")
+def delete_dialog(recs):
+    gone = recs
+    if len(recs) > 1:
+        i = st.selectbox("บิลแบ่งจ่าย เลือกที่จะลบ", range(-1, len(recs)),
+                         format_func=lambda n: f"ทั้งบิล ({len(recs)} แถว)" if n < 0 else "เฉพาะ " + row_label(recs[n]))
+        gone = recs if i < 0 else [recs[i]]
+    st.warning(f"ลบ: {gone[0]['item']}  {money(gone[0]['amount'])}\n\nกู้คืนได้ที่ ตั้งค่า → ถังขยะ")
     b1, b2 = st.columns(2)
     if b1.button("ลบรายการ", type="primary", width="stretch"):
-        move_to_trash("expenses", rec["id"])
+        for r in gone:
+            move_to_trash("expenses", r["id"])
         st.session_state["msg"] = "ย้ายไปถังขยะแล้ว"
         st.rerun()
     if b2.button("ยกเลิก", width="stretch"):
         st.rerun()
+
+
+def row_menu(key):
+    """ปุ่ม ⋮ ท้ายแถว -> 'แก้ไข' / 'ลบ' / None"""
+    return st.menu_button("", ["แก้ไข", "ลบ"], icon=":material/more_vert:", type="tertiary", key=key)
 
 
 # ---------- การ์ดสรุปด้านบน ----------
@@ -465,178 +539,200 @@ by_card = df[~blank(df["type"])]
 by_person = df[~blank(df["name"])]
 pop = df.loc[df["name"] == "Pop", "amount"].sum()
 remain = salary - pop
-pill = f"🔒 ฐานเงินเดือน ฿{salary:,.0f}" if saved else f"ฐานเงินเดือน ฿{salary:,.0f}"
-def render_hero():
-    st.markdown(f"""
-<div class="hero">
-  <div class="hero-top"><b>{plabel(period)}{" · 📌 งวดปัจจุบัน" if period == default_p else ""}</b><span class="hero-pill">{pill}</span></div>
-  <div class="hero-label">เงินเดือนคงเหลือ (หักยอด Pop)</div>
-  <div class="hero-amt" style="{'color:#fecaca' if remain < 0 else ''}">{money(remain)}</div>
-  <div class="hero-grid">
-    <div><small>ยอด Pop</small><b>{money(pop)}</b></div>
-    <div><small>รวมทุกบัตร</small><b>{money(by_card['amount'].sum())}</b></div>
-    <div><small>รวมทุกคน</small><b>{money(by_person['amount'].sum())}</b></div>
-  </div>
-</div>""", unsafe_allow_html=True)
+
+
+def ring_html(label, left, base, empty):
+    """วงแหวน: เส้นสี = สัดส่วนที่ยังเหลือ · เกินหรือฐานเป็น 0 = วงว่าง"""
+    left = round(float(left), 2)
+    frac = min(1.0, max(0.0, left / base)) if base > 0 else 0.0
+    pct = f"{frac * 100:.0f}"
+    num, _, dec = short(abs(left)).partition(".")
+    neg = left < 0
+    if base <= 0:
+        sub = empty
+    elif neg:
+        sub = f"เกิน {-left / base * 100:,.0f}%"
+    else:
+        sub = f"เหลือ {pct}%"
+    full = 741.4                                          # เส้นรอบวง r=118
+    arc = (f'<circle class="v" cx="128" cy="128" r="118" stroke-dasharray="{full * frac:.1f} {full}" '
+           f'transform="rotate(-90 128 128)"/>') if frac > 0 else ""
+    cls = ("neg " if neg else "") + ("long" if len(num) > 8 or (dec and len(num) > 6) else "")
+    return (f'<div class="ring"><svg width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="{sub}">'
+            f'<circle class="t" cx="128" cy="128" r="118"/>{arc}</svg><div class="ring-in"><span>{label}</span>'
+            f'<b class="{cls}">{"−" if neg else ""}฿{num}{f"<small>.{dec}</small>" if dec else ""}</b>'
+            f'<em class="{"neg" if neg else ""}">{sub}'
+            f'{f"""<i class="only-d" style="font-style:normal"> จาก ฿{short(base)}</i>""" if base > 0 else ""}</em></div></div>')
+
+
+def totals_html():
+    out = ""
+    if not by_card.empty:
+        g = by_card.groupby("type")["amount"].sum().sort_values(ascending=False)
+        top = max(g.max(), 0.01)
+        out += (f'<div class="tot"><div class="tot-h"><span>ทุกบัตร <small>{len(g)} ใบ</small></span>'
+                f'<span>฿{short(g.sum())}</span></div>' + "".join(
+                    f'<div class="bar"><div class="tot-r"><span>{h(c)}{f" · ตัด {bill_days[c]}" if c in bill_days else ""}</span>'
+                    f'<span>{short(v)}</span></div><i><u style="width:{max(0, v / top * 100):.0f}%"></u></i></div>'
+                    for c, v in g.items()) + "</div>")
+    if not by_person.empty:
+        g = by_person.groupby("name")["amount"].sum().sort_values(ascending=False)
+        out += (f'<div class="tot"><div class="tot-h"><span>ทุกคน <small>{len(g)} คน</small></span>'
+                f'<span>฿{short(g.sum())}</span></div><div class="duo">' + "".join(
+                    f'<div class="tot-r"><span>{h(n)}</span><span>{short(v)}</span></div>' for n, v in g.items())
+                + "</div></div>")
+    return out
 
 
 @st.fragment
 def fab():
     with st.container(key="fab"):
-        if st.button("＋ เพิ่มรายการ", key="fab_btn"):
+        if st.button("เพิ่มรายการ", key="fab_btn", icon=":material/add:"):
             add_dialog()
 
 
 fab()
 
-tab1, tab2, tab_export, tab_plan, tab3 = st.tabs(["📋 รายการ", "📊 ภาพรวม", "📤 ส่งออก", "🗓️ แผนปี", "⚙️ ตั้งค่า"])
+tab1, tab2, tab_plan, tab3 = st.tabs(["รายการ", "ภาพรวม", "แผนปี", "ตั้งค่า"], key="nav")
 
-# ---------- Tab 1: รายการ ----------
+# ---------- หน้ารายการ ----------
+ALL_CARDS, ALL_PEOPLE = "ทุกบัตร", "ทุกคน"
+
+
+def toggle_search():
+    """เปิด/ปิดช่องค้นหาบนมือถือ ปิดแล้วล้างตัวกรอง จะได้ไม่มีตัวกรองค้างโดยมองไม่เห็น"""
+    on = st.session_state["search_on"] = not st.session_state.get("search_on", False)
+    if not on:
+        st.session_state.update(tx_q="", tx_card=ALL_CARDS, tx_who=ALL_PEOPLE)
+
+
 @st.fragment                       # ค้นหา/กรอง/เปิดฟอร์ม → วาดใหม่เฉพาะส่วนนี้ ไม่รันทั้งหน้า
 def tx_list():
+    on = st.session_state.get("search_on", False)
     with st.container(key="txcard"):
-        st.markdown('<div class="txh"><b>รายการธุรกรรม</b></div>', unsafe_allow_html=True)
-        with st.container(key="filters"):
-            q = st.text_input("ค้นหา", placeholder="🔎 ค้นหารายการ / บัตร / ผู้จ่าย…", label_visibility="collapsed")
-            fc = st.selectbox("บัตร", ["บัตรทั้งหมด"] + cards, label_visibility="collapsed")
-            fp = st.selectbox("ผู้จ่าย", ["ผู้จ่ายทั้งหมด"] + NAMES, label_visibility="collapsed")
+        st.button("ปิดค้นหา" if on else "ค้นหา", key="search_btn", type="tertiary", on_click=toggle_search,
+                  icon=":material/close:" if on else ":material/search:")
+        with st.container(key="filters_on" if on else "filters_off"):
+            q = st.text_input("ค้นหา", placeholder="ค้นหารายการ บัตร ผู้จ่าย", label_visibility="collapsed",
+                              key="tx_q", icon=":material/search:")
+            fc = st.selectbox("บัตร", [ALL_CARDS] + cards, label_visibility="collapsed", key="tx_card", filter_mode=None)
+            fp = st.selectbox("ผู้จ่าย", [ALL_PEOPLE] + NAMES, label_visibility="collapsed", key="tx_who", filter_mode=None)
         view = df
         if q:
             mask = df[["item", "type", "name", "description"]].fillna("").apply(
-                lambda col: col.astype(str).str.contains(q, case=False)).any(axis=1)
+                lambda col: col.astype(str).str.contains(q, case=False, regex=False)).any(axis=1)
             view = view[mask]
-        if fc != "บัตรทั้งหมด":
+        if fc != ALL_CARDS:
             view = view[view["type"] == fc]
-        if fp != "ผู้จ่ายทั้งหมด":
+        if fp != ALL_PEOPLE:
             view = view[view["name"] == fp]
 
-        st.markdown(f'<div class="txh"><small>แสดง {len(view)} จาก {len(df)} รายการ · รวม {money(spend(view))}</small></div>'
-                    '<div class="th"><span>รายการ</span><span>บัตร / ผู้จ่าย</span><span>วันที่</span>'
+        # บิลแบ่งจ่าย: ถ้าแถวยอดบัตรผ่านตัวกรอง แสดงเป็นแถวเดียว ถ้าผ่านเฉพาะแถวรายคน แสดงแถวนั้นตามยอดของคนนั้น
+        recs = {int(r["id"]): r for r in df.to_dict("records")}
+        pairs = pair_bills(recs.values())
+        shares = {}
+        for sid, hid in pairs.items():
+            shares.setdefault(hid, []).append(recs[sid])
+        ids = {int(i) for i in view["id"]}
+        shown = [recs[i] for i in ids if pairs.get(i) not in ids]
+        shown.sort(key=lambda r: (has(r["date"]), str(r["date"]), r["id"]), reverse=True)      # ใหม่สุดก่อน ไม่มีวันที่ไว้ท้าย
+
+        st.markdown(f'<div class="count">แสดง {len(shown)} จาก {len(df) - len(pairs)} รายการ · ใช้จ่าย {money(spend(view))}</div>'
+                    '<div class="th"><span>รายการ</span><span>บัตร</span><span>ผู้จ่าย</span><span>วันที่</span>'
                     '<span>จำนวนเงิน</span></div>', unsafe_allow_html=True)
 
-        for r in view.itertuples():
-            chips = []
-            if r.type:
-                chips.append(f'<span class="chip card">{h(r.type)}</span>')
-            if r.name:
-                chips.append(f'<span class="chip p-{PCLS.get(r.name, "oth")}">{h(r.name)}</span>')
-            if has(r.inst_no):
-                chips.append(f'<span class="chip inst">ผ่อน {inst_txt(r.inst_no, r.inst_total)}</span>')
-            dtxt = f"{r.date.day} {TH_M[r.date.month - 1]}" if has(r.date) else ""
-            if dtxt:
-                chips.append(f'<span class="chip only-m">{dtxt}</span>')
-            desc = f'<div class="tx-desc">{h(r.description)}</div>' if r.description else ""
-            with st.container(key=f"row_{r.id}"):
-                c = st.columns([1, 0.1, 0.1], vertical_alignment="center")
+        for r in shown:
+            sh = shares.get(r["id"], [])
+            card = line(r["type"]).strip("-")
+            who = ", ".join(dict.fromkeys(line(x["name"]) for x in sh)) or line(r["name"]).strip("-")
+            tags = [t for t in ("แบ่งจ่าย" if sh or r["id"] in pairs else "",
+                                f'ผ่อน {inst_txt(r["inst_no"], r["inst_total"])}' if has(r["inst_no"]) else "",
+                                "ประจำ" if r["recurring"] else "") if t]
+            day = f'{r["date"].day} {TH_M[r["date"].month - 1]}' if has(r["date"]) else ""
+            sub = [x for x in ("วันนี้" if has(r["date"]) and r["date"] == today_th() else day, card,
+                               f"แบ่ง {who}" if sh else who) if x]
+            sub += [f'<span class="tag">{t}</span>' for t in tags if not (sh and t == "แบ่งจ่าย")]
+            desc = f'<div class="tx-desc">{line(r["description"])}</div>' if r["description"] else ""
+            with st.container(key=f'row_{r["id"]}'):
+                c = st.columns([1, 0.1], vertical_alignment="center")
                 c[0].markdown(
-                    f'<div class="tx"><div class="tx-main"><div class="tx-title">{h(r.item)}{" 🔁" if r.recurring else ""}</div>{desc}</div>'
-                    f'<div class="tx-meta">{"".join(chips)}</div><div class="tx-date">{dtxt or "—"}</div>'
-                    f'<div class="tx-amt">{money(r.amount)}</div></div>', unsafe_allow_html=True)
-                if c[1].button("✏️", key=f"e{r.id}", help="แก้ไข"):
-                    edit_dialog(df[df["id"] == r.id].iloc[0])
-                if c[2].button("🗑️", key=f"d{r.id}", help="ลบ"):
-                    delete_dialog(df[df["id"] == r.id].iloc[0])
+                    f'<div class="tx"><div><div class="tx-title">{line(r["item"])}'
+                    f'{"".join(f"""<span class="tag only-d"> · {t}</span>""" for t in tags)}</div>'
+                    f'<div class="tx-sub only-m">{" · ".join(sub)}</div>{desc}</div>'
+                    f'<div class="only-d">{card or "—"}</div><div class="only-d">{who or "—"}</div>'
+                    f'<div class="only-d dt">{day or "—"}</div><div class="tx-amt">{r["amount"]:,.2f}</div></div>',
+                    unsafe_allow_html=True)
+                with c[1]:
+                    act = row_menu(f'm{r["id"]}')
+                if act == "แก้ไข":
+                    edit_dialog([r] + sh)
+                elif act == "ลบ":
+                    delete_dialog([r] + sh)
 
 
 with tab1:
-    with st.container(key="top_cols"):
-        top_l, top_r = st.columns([2.1, 2], gap="medium")
-    with top_l:
-        render_hero()
-    with top_r:
-        n_cards = by_card["type"].nunique()
-        n_people = by_person["name"].nunique()
-        st.markdown(f"""
-<div class="stats">
-  <div class="stat"><small>ยอดใช้จ่ายทั้งหมด</small><b>{money(spend(df))}</b><span>{len(df)} รายการ · บิลแบ่งจ่ายนับครั้งเดียว</span></div>
-  <div class="stat"><small>บัตร / ผู้จ่าย</small><b>{n_cards} / {n_people}</b><span>สรุปตามบัตร {n_cards} ใบ</span></div>
-</div>""", unsafe_allow_html=True)
-
     with st.container(key="main_cols"):
-        left, right = st.columns([1, 2.1], gap="medium")
+        left, right = st.columns([300, 872], gap="medium")
 
     with left:
-        if not df.empty:
-            with st.container(key="side"):
-                if not by_card.empty:
-                    st.markdown('<div class="lcard"><h4>ยอดตามบัตร</h4>' + "".join(
-                        f'<div class="lrow"><span>{h(c)}{"<small>ตัด " + str(bill_days[c]) + "</small>" if c in bill_days else ""}</span>'
-                        f'<b>{money(v)}</b></div>'
-                        for c, v in by_card.groupby("type")["amount"].sum().sort_values(ascending=False).items())
-                        + "</div>", unsafe_allow_html=True)
-                if not by_person.empty:
-                    st.markdown('<div class="lcard"><h4>ยอดรายบุคคล</h4><div class="lgrid">' + "".join(
-                        f'<div class="lrow"><span>{h(n)}</span><b>{money(v)}</b></div>'
-                        for n, v in by_person.groupby("name")["amount"].sum().sort_values(ascending=False).items())
-                        + "</div></div>", unsafe_allow_html=True)
+        with st.container(key="side"):
+            note = [x for x in ("งวดปัจจุบัน" if period == default_p else "",
+                                "ล็อกฐานเงินเดือนแล้ว" if saved else "ยังไม่ล็อกฐานเงินเดือน") if x]
+            st.markdown(ring_html("เงินเดือนคงเหลือ", remain, salary, "ยังไม่ได้ตั้งฐานเงินเดือน")
+                        + f'<div class="ring-note">{f"""<span class="only-m">ฐาน ฿{short(salary)} · </span>""" if salary > 0 else ""}'
+                        + f'{" · ".join(note)}</div>'
+                        + f'<div class="trio"><div><b>{short(pop)}</b><span>ยอด Pop</span></div>'
+                          f'<div><b>{short(by_card["amount"].sum())}</b><span>ทุกบัตร</span></div>'
+                          f'<div><b>{short(by_person["amount"].sum())}</b><span>ทุกคน</span></div></div>'
+                        + f'<div class="only-d">{totals_html()}</div>', unsafe_allow_html=True)
+            if not df.empty:
+                with st.container(key="side_mobile"):
+                    st.markdown(f'<details class="side-m only-m"><summary>ยอดตามบัตรและคน</summary>{totals_html()}</details>',
+                                unsafe_allow_html=True)
 
     with right:
         if df.empty:
-            st.info("งวดนี้ยังไม่มีรายการ กด ＋ เพิ่มรายการ หรือยกรายการผ่อน/รายการประจำจากงวดก่อน")
-            if st.button(f"📥 ยกรายการต่อเนื่องจาก {plabel(prev_period(period))}", key="carry_empty", width="stretch"):
-                do_carry()
+            with st.container(key="card_empty"):
+                st.markdown("งวดนี้ยังไม่มีรายการ กดเพิ่มรายการ หรือยกรายการผ่อน/รายการประจำจากงวดก่อน")
+                if st.button(f"ยกรายการต่อเนื่องจาก {tlabel(prev_period(period))}", key="carry_empty", width="stretch"):
+                    do_carry()
         else:
             tx_list()
 
 # ---------- Tab 2: ภาพรวมทั้งปี ----------
 with tab2:
-    by = st.radio("สรุปตาม", ["ผู้จ่าย", "บัตร"], horizontal=True)
-    col = "name" if by == "ผู้จ่าย" else "type"          # whitelist เท่านั้น
-    srows = run(
-        f"""SELECT period, {col} AS grp, SUM(amount)::float AS total
-            FROM expenses WHERE period LIKE %s AND {col} NOT IN ('', '-') GROUP BY 1,2""",
-        (f"{year}-%",), fetch=True)
-    s = pd.DataFrame(srows, columns=["period", "grp", "total"])
-    if s.empty:
-        st.info("ยังไม่มีข้อมูลของปีนี้")
-    else:
-        pivot = s.pivot_table(index="period", columns="grp", values="total", aggfunc="sum", fill_value=0)
-        pivot = pivot.reindex(periods_y, fill_value=0)
-        pivot.index = MONTHS
-        pivot.insert(0, "รวม", pivot.sum(axis=1))
-        st.metric(f"รวมทั้งปี {year} (ตาม{by})", money(pivot["รวม"].sum()))
-        st.bar_chart(pivot["รวม"])
-        st.subheader(f"สะสมทั้งปีแยกตาม{by}")
-        st.dataframe(pivot.drop(columns="รวม").sum().rename("รวม").to_frame().style.format("{:,.2f}"),
-                     width="stretch")
-        st.subheader("รายละเอียดแต่ละงวด")
-        st.dataframe(pivot.style.format("{:,.2f}"), width="stretch")
-
-# ---------- Tab: ส่งออก Excel / PDF ----------
-with tab_export:
-    st.subheader("ส่งออกข้อมูล")
-    scope_labels = {"period": f"งวดที่เลือก ({plabel(period)})", "year": f"ทั้งปี {year}", "all": "ทุกปี (ข้อมูลทั้งหมด)"}
-    scope = st.radio("ช่วงข้อมูล", list(scope_labels), format_func=scope_labels.get, key="exp_scope")
-
-    def export_rows():
-        where, prm = {"period": ("WHERE period = %s", (period,)), "year": ("WHERE period LIKE %s", (f"{year}-%",)),
-                      "all": ("", None)}[scope]
-        return run("SELECT period, date, item, type, name, amount::float AS amount, description, inst_no, "
-                   "inst_total, recurring FROM expenses " + where + " ORDER BY period, date NULLS FIRST, id",
-                   prm, fetch=True)
-
-    fname = {"period": period, "year": str(year), "all": "all"}[scope]
-    title = "รายงานค่าใช้จ่าย RCC — " + {"period": f"งวด {plabel(period)}", "year": f"ปี {year}",
-                                          "all": "ข้อมูลทั้งหมด"}[scope]
-
-    def make_pdf():
-        info = dict(remain=remain, salary=salary, owner="Pop", pop=pop) if scope == "period" else None
-        return build_pdf(export_rows(), title, salary_info=info)
-
-    x1, x2 = st.columns(2)
-    x1.download_button("📊 Excel (.xlsx)", data=lambda: build_xlsx(export_rows(), title),
-                       file_name=f"RCC_{fname}.xlsx", on_click="ignore", width="stretch",
-                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    x2.download_button("📄 PDF", data=make_pdf, file_name=f"RCC_{fname}.pdf", mime="application/pdf",
-                       on_click="ignore", width="stretch")
-    st.caption("Excel มี 3 ชีต: รายการ (กรองได้ ใช้ทำ Pivot ต่อ), สรุปตามผู้จ่าย, สรุปตามบัตร · "
-               "PDF เหมาะสำหรับดู/ส่งต่อ มีสรุปและรายการแยกตามงวด")
+    with st.container(key="card_overview"):
+        by = st.radio("สรุปตาม", ["ผู้จ่าย", "บัตร"], horizontal=True)
+        col = "name" if by == "ผู้จ่าย" else "type"          # whitelist เท่านั้น
+        srows = run(
+            f"""SELECT period, {col} AS grp, SUM(amount)::float AS total
+                FROM expenses WHERE period LIKE %s AND {col} NOT IN ('', '-') GROUP BY 1,2""",
+            (f"{year}-%",), fetch=True)
+        s = pd.DataFrame(srows, columns=["period", "grp", "total"])
+        if s.empty:
+            st.info("ยังไม่มีข้อมูลของปีนี้")
+        else:
+            pivot = s.pivot_table(index="period", columns="grp", values="total", aggfunc="sum", fill_value=0)
+            pivot = pivot.reindex(periods_y, fill_value=0)
+            pivot.index = pd.Index(TH_M, name="งวด")
+            pivot.insert(0, "รวม", pivot.sum(axis=1))
+            st.metric(f"รวมทั้งปี {year + 543} (ตาม{by})", money(pivot["รวม"].sum()))
+            st.altair_chart(
+                alt.Chart(pd.DataFrame({"งวด": TH_M, "รวม": pivot["รวม"].values}), background="transparent", height=280)
+                .mark_bar(cornerRadiusEnd=4).encode(
+                    x=alt.X("งวด", sort=None, title=None), y=alt.Y("รวม", title=None),
+                    tooltip=["งวด", alt.Tooltip("รวม", format=",.2f")]), width="stretch")
+            st.subheader(f"สะสมทั้งปีแยกตาม{by}")
+            st.dataframe(pivot.drop(columns="รวม").sum().rename("รวม").rename_axis(by).to_frame().style.format("{:,.2f}"),
+                         width="stretch")
+            st.subheader("รายละเอียดแต่ละงวด")
+            st.dataframe(pivot.style.format("{:,.2f}"), width="stretch")
 
 # ---------- Tab: แผนปี (โน้ตวางแผนการเงินรายปี แยกจากรายการจริง) ----------
-NEW_GRP = "➕ กลุ่มใหม่…"
+NEW_GRP = "กลุ่มใหม่…"
 
 
-@st.dialog("➕ เพิ่มรายการแผน")
+@st.dialog("เพิ่มรายการแผน")
 def plan_add_dialog(kind, groups, default_grp=None):
     groups = groups or (["รายรับ"] if kind == "income" else [])
     opts = groups + [NEW_GRP]
@@ -657,7 +753,7 @@ def plan_add_dialog(kind, groups, default_grp=None):
                 st.rerun()
 
 
-@st.dialog("✏️ แก้ไขรายการแผน")
+@st.dialog("แก้ไขรายการแผน")
 def plan_edit_dialog(rec):
     with st.form("plan_edit"):
         g = st.text_input("กลุ่ม", rec["grp"])
@@ -674,9 +770,9 @@ def plan_edit_dialog(rec):
                 st.rerun()
 
 
-@st.dialog("🗑️ ยืนยันการลบ")
+@st.dialog("ยืนยันการลบ")
 def plan_delete_dialog(rec):
-    st.warning(f"ลบ: {rec['item']}  {money(rec['amount'])}\n\nกู้คืนได้ที่แท็บ ตั้งค่า → ถังขยะ")
+    st.warning(f"ลบ: {rec['item']}  {money(rec['amount'])}\n\nกู้คืนได้ที่ ตั้งค่า → ถังขยะ")
     b1, b2 = st.columns(2)
     if b1.button("ลบรายการ", type="primary", width="stretch"):
         move_to_trash("yearly_plan", rec["id"])
@@ -708,119 +804,141 @@ with tab_plan:
 
     with pl:
         with st.container(key="plan_side"):
-            st.markdown(f"""
-<div class="hero">
-  <div class="hero-label" style="margin-top:0">แผนปี {year} · เหลือหลังหักแผนรายจ่าย</div>
-  <div class="hero-amt" style="{'color:#fecaca' if left_amt < 0 else ''}">{money(left_amt)}</div>
-  <div class="hero-grid" style="grid-template-columns:1fr 1fr">
-    <div><small>รายรับคาดการณ์</small><b>{money(inc)}</b></div>
-    <div><small>แผนรายจ่ายรวม</small><b>{money(expn)}</b></div>
-  </div>
-  <div class="pbar"><i style="width:{pct:.0f}%"></i></div>
-  <div class="hero-label" style="margin-top:5px">ใช้ไปตามแผน {pct:.0f}% ของรายรับ</div>
-</div>""", unsafe_allow_html=True)
-            with st.container(border=True):
+            st.markdown(ring_html(f"แผนปี {year + 543} คงเหลือ", left_amt, inc, "ยังไม่มีรายรับในแผน")
+                        + f'<div class="trio plan"><div><b>{short(inc)}</b><span>รายรับคาดการณ์</span></div>'
+                          f'<div><b>{short(expn)}</b><span>แผนรายจ่าย</span></div>'
+                          f'<div><b>{pct:.0f}%</b><span>ใช้ตามแผน</span></div></div>', unsafe_allow_html=True)
+            with st.container(key="card_sim"):
                 plan_sim(inc, expn)
 
     with pr:
         if pdf.empty:
-            st.info(f"ปี {year} ยังไม่มีแผน กดปุ่มด้านล่างเพื่อเพิ่มรายรับหรือรายจ่าย")
-        for kind, title, tag in (("income", "💰 รายรับ", "inc"), ("expense", "🧾 แผนรายจ่าย", "exp")):
+            st.info(f"ปี {year + 543} ยังไม่มีแผน กดปุ่มด้านล่างเพื่อเพิ่มรายรับหรือรายจ่าย")
+        for kind in ("income", "expense"):
             sub = pdf[pdf["kind"] == kind]
             groups = list(dict.fromkeys(sub["grp"]))
-            if kind == "income" and sub.empty:
-                continue
-            if kind == "expense":
-                st.markdown('<div class="sec" style="margin-top:1rem">แผนรายจ่าย</div>', unsafe_allow_html=True)
             for gi, g in enumerate(groups):
                 gdf = sub[sub["grp"] == g]
-                st.markdown(f'<div class="ph"><div><b>{h(g)}</b><span class="ptag {tag}">'
-                            f'{"รายรับ" if kind == "income" else "รายจ่าย"}</span></div>'
-                            f'<span>{money(gdf["amount"].sum())}</span></div>', unsafe_allow_html=True)
-                for r in gdf.itertuples():
-                    note = f'<div class="tx-desc">{h(r.note)}</div>' if r.note else ""
-                    with st.container(key=f"row_p{r.id}"):
-                        c = st.columns([1, 0.1, 0.1], vertical_alignment="center")
-                        c[0].markdown(
-                            f'<div class="tx"><div><div class="tx-title">{h(r.item)}</div>{note}</div>'
-                            f'<div class="tx-amt">{money(r.amount)}</div></div>', unsafe_allow_html=True)
-                        if c[1].button("✏️", key=f"pe{r.id}", help="แก้ไข"):
-                            plan_edit_dialog(pdf[pdf["id"] == r.id].iloc[0])
-                        if c[2].button("🗑️", key=f"pd{r.id}", help="ลบ"):
-                            plan_delete_dialog(pdf[pdf["id"] == r.id].iloc[0])
-                if st.button(f"＋ เพิ่มในกลุ่ม {g}", key=f"pa_{kind}_{gi}"):
-                    plan_add_dialog(kind, groups, g)
+                with st.container(key=f"card_plang_{kind}_{gi}"):
+                    st.markdown(f'<div class="ph"><div>{line(g)}<span class="tag">'
+                                f'{"รายรับ" if kind == "income" else "รายจ่าย"}</span></div>'
+                                f'<span>{money(gdf["amount"].sum())}</span></div>', unsafe_allow_html=True)
+                    for r in gdf.itertuples():
+                        note = f'<div class="tx-desc">{line(r.note)}</div>' if r.note else ""
+                        with st.container(key=f"row_p{r.id}"):
+                            c = st.columns([1, 0.1], vertical_alignment="center")
+                            c[0].markdown(
+                                f'<div class="tx"><div><div class="tx-title">{line(r.item)}</div>{note}</div>'
+                                f'<div class="tx-amt">{r.amount:,.2f}</div></div>', unsafe_allow_html=True)
+                            with c[1]:
+                                act = row_menu(f"pm{r.id}")
+                            if act == "แก้ไข":
+                                plan_edit_dialog(pdf[pdf["id"] == r.id].iloc[0])
+                            elif act == "ลบ":
+                                plan_delete_dialog(pdf[pdf["id"] == r.id].iloc[0])
+                    if st.button(f"เพิ่มในกลุ่ม {g}", key=f"pa_{kind}_{gi}", type="tertiary", icon=":material/add:"):
+                        plan_add_dialog(kind, groups, g)
         a1, a2 = st.columns(2)
-        if a1.button("＋ เพิ่มรายรับ", key="pa_new_income", width="stretch"):
+        if a1.button("เพิ่มรายรับ", key="pa_new_income", width="stretch"):
             plan_add_dialog("income", list(dict.fromkeys(pdf.loc[pdf["kind"] == "income", "grp"])))
-        if a2.button("＋ เพิ่มกลุ่มรายจ่ายใหม่", key="pa_new_expense", width="stretch"):
+        if a2.button("เพิ่มกลุ่มรายจ่ายใหม่", key="pa_new_expense", width="stretch"):
             plan_add_dialog("expense", list(dict.fromkeys(pdf.loc[pdf["kind"] == "expense", "grp"])))
 
-# ---------- Tab 3: ตั้งค่า ----------
-with tab3:
-    st.subheader("📌 งวดปัจจุบัน")
-    st.caption("แอป (และบอท Telegram) จะเปิดมาที่งวดนี้ทุกครั้ง ไม่ได้ดูจากเดือนในปฏิทิน เปลี่ยนเมื่อขึ้นงวดใหม่")
-    cur_sel = st.selectbox("งวดปัจจุบัน", all_periods, index=all_periods.index(default_p),
-                           format_func=plabel, key="cur_period_sel")
-    if st.button("📌 บันทึกเป็นงวดปัจจุบัน", key="save_cur_period", disabled=cur_sel == default_p):
-        run("INSERT INTO settings (key,value) VALUES ('current_period',%s) "
-            "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", (cur_sel,))
-        st.session_state["nav_ver"] = nav + 1
-        st.session_state["msg"] = f"ตั้งงวดปัจจุบันเป็น {plabel(cur_sel)} แล้ว"
-        st.rerun()
-
-    st.divider()
-    st.subheader(f"ฐานเงินเดือน {plabel(period)}")
-    if saved:
-        st.caption(f"🔒 ล็อกแล้ว ฿{salary:,.0f} (แก้งวดอื่นไม่กระทบงวดนี้)")
-        editing = st.checkbox("🔓 ปลดล็อกเพื่อแก้ไข", key=f"unlock_{period}")
-    else:
-        st.caption(f"ยังไม่ได้ตั้งค่า ใช้ค่าของงวดก่อนหน้า ฿{salary:,.0f}")
-        editing = True
-    if editing:
-        new_salary = st.number_input("ฐานเงินเดือน (฿)", min_value=0.0, value=float(salary), step=100.0,
-                                     key=f"sal_{period}")
-        if st.button("🔒 บันทึกและล็อก", key=f"save_sal_{period}"):
-            run("INSERT INTO period_salary (period, salary) VALUES (%s,%s) "
-                "ON CONFLICT (period) DO UPDATE SET salary=EXCLUDED.salary", (period, new_salary))
-            st.session_state.pop(f"unlock_{period}", None)
-            st.session_state["msg"] = f"ล็อกฐานเงินเดือน {plabel(period)} = ฿{new_salary:,.0f}"
+# ---------- หน้าตั้งค่า (รวมส่งออก) ----------
+with tab3, st.container(key="settings"):
+    with st.container(key="card_period"):
+        st.subheader("งวดปัจจุบัน")
+        st.caption("แอป (และบอท Telegram) จะเปิดมาที่งวดนี้ทุกครั้ง ไม่ได้ดูจากเดือนในปฏิทิน เปลี่ยนเมื่อขึ้นงวดใหม่")
+        cur_sel = st.selectbox("งวดปัจจุบัน", all_periods, index=all_periods.index(default_p),
+                               format_func=tlabel, key="cur_period_sel")
+        if st.button("บันทึกเป็นงวดปัจจุบัน", key="save_cur_period", disabled=cur_sel == default_p):
+            run("INSERT INTO settings (key,value) VALUES ('current_period',%s) "
+                "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", (cur_sel,))
+            st.session_state["nav_ver"] = nav + 1
+            st.session_state["msg"] = f"ตั้งงวดปัจจุบันเป็น {tlabel(cur_sel)} แล้ว"
             st.rerun()
 
-    st.divider()
-    st.subheader("ยกรายการต่อเนื่อง")
-    st.caption("ยกรายการประจำ + ผ่อน/เก็บต่อเนื่องจากงวดก่อน (งวดที่ +1, ผ่อนครบไม่ยก, กดซ้ำไม่ซ้ำซ้อน)")
-    if st.button(f"📥 ยกรายการจาก {plabel(prev_period(period))} มา {plabel(period)}", key="carry_set"):
-        do_carry()
-
-    st.divider()
-    with st.expander("💳 วันตัดบัตร (ใช้เลือกงวดอัตโนมัติตอนเพิ่มรายการ)"):
-        bd_df = pd.DataFrame([{"บัตร": c, "วันตัด": bill_days.get(c)} for c in cards])
-        ed = st.data_editor(bd_df, hide_index=True, disabled=["บัตร"], key="bd_editor", width="stretch",
-                            column_config={"วันตัด": st.column_config.NumberColumn(min_value=1, max_value=31, step=1)})
-        if st.button("บันทึกวันตัดบัตร"):
-            run("UPDATE expense_types SET bill_day=%s WHERE name=%s",
-                [(None if pd.isna(v) else int(v), n) for n, v in zip(ed["บัตร"], ed["วันตัด"])], many=True)
-            st.session_state["msg"] = "บันทึกวันตัดบัตรแล้ว"
-            st.rerun()
-
-    with st.expander("🗑️ ถังขยะ (กู้คืนรายการที่ลบ)"):
-        bin_rows = run("SELECT id, src, data, deleted_at FROM trash ORDER BY id DESC LIMIT 50", fetch=True)
-        if not bin_rows:
-            st.caption("ยังไม่มีรายการที่ลบ")
+    with st.container(key="card_salary"):
+        st.subheader(f"ฐานเงินเดือน {tlabel(period)}")
+        if saved:
+            st.caption(f"ล็อกแล้ว ฿{salary:,.0f} (แก้งวดอื่นไม่กระทบงวดนี้)")
+            editing = st.checkbox("ปลดล็อกเพื่อแก้ไข", key=f"unlock_{period}")
         else:
-            st.caption("แสดง 50 รายการล่าสุดที่ลบ")
-        for t in bin_rows:
-            x = t["data"]
-            where = (plabel(x["period"]) if t["src"] == "expenses" else f"แผนปี {x['year']}")
-            who = " · ".join(v for v in (x.get("type"), x.get("name")) if v and v != "-")
-            when = t["deleted_at"].astimezone(TZ)
-            with st.container(key=f"trash_{t['id']}"):
-                b1, b2 = st.columns([3, 1], vertical_alignment="center")
-                b1.markdown(f'<b>{h(x["item"])}</b> {money(float(x["amount"]))}<br><small>{h(where)}'
-                            f'{" · " + h(who) if who else ""} · ลบเมื่อ {when.day} {TH_M[when.month - 1]} '
-                            f'{when:%H:%M}</small>', unsafe_allow_html=True)
-                if b2.button("กู้คืน", key=f"restore_{t['id']}", width="stretch"):
-                    restore_from_trash(t["src"], t["id"])
-                    st.session_state["msg"] = f"กู้คืน {x['item']} แล้ว"
-                    st.rerun()
+            st.caption(f"ยังไม่ได้ตั้งค่า ใช้ค่าของงวดก่อนหน้า ฿{salary:,.0f}")
+            editing = True
+        if editing:
+            new_salary = st.number_input("ฐานเงินเดือน (฿)", min_value=0.0, value=float(salary), step=100.0,
+                                         key=f"sal_{period}")
+            if st.button("บันทึกและล็อก", key=f"save_sal_{period}"):
+                run("INSERT INTO period_salary (period, salary) VALUES (%s,%s) "
+                    "ON CONFLICT (period) DO UPDATE SET salary=EXCLUDED.salary", (period, new_salary))
+                st.session_state.pop(f"unlock_{period}", None)
+                st.session_state["msg"] = f"ล็อกฐานเงินเดือน {tlabel(period)} = ฿{new_salary:,.0f}"
+                st.rerun()
+
+    with st.container(key="card_carry"):
+        st.subheader("ยกรายการต่อเนื่อง")
+        st.caption("ยกรายการประจำ + ผ่อน/เก็บต่อเนื่องจากงวดก่อน (งวดที่ +1, ผ่อนครบไม่ยก, กดซ้ำไม่ซ้ำซ้อน)")
+        if st.button(f"ยกรายการจาก {tlabel(prev_period(period))} มา {tlabel(period)}", key="carry_set"):
+            do_carry()
+
+    with st.container(key="card_export"):
+        st.subheader("ส่งออกข้อมูล")
+        scope_labels = {"period": f"งวดที่เลือก ({tlabel(period)})", "year": f"ทั้งปี {year + 543}", "all": "ทุกปี (ข้อมูลทั้งหมด)"}
+        scope = st.radio("ช่วงข้อมูล", list(scope_labels), format_func=scope_labels.get, key="exp_scope")
+
+        def export_rows():
+            where, prm = {"period": ("WHERE period = %s", (period,)), "year": ("WHERE period LIKE %s", (f"{year}-%",)),
+                          "all": ("", None)}[scope]
+            return run("SELECT period, date, item, type, name, amount::float AS amount, description, inst_no, "
+                       "inst_total, recurring FROM expenses " + where + " ORDER BY period, date NULLS FIRST, id",
+                       prm, fetch=True)
+
+        fname = {"period": period, "year": str(year), "all": "all"}[scope]
+        title = "รายงานค่าใช้จ่าย RCC — " + {"period": f"งวด {plabel(period)}", "year": f"ปี {year}",
+                                              "all": "ข้อมูลทั้งหมด"}[scope]
+
+        def make_pdf():
+            info = dict(remain=remain, salary=salary, owner="Pop", pop=pop) if scope == "period" else None
+            return build_pdf(export_rows(), title, salary_info=info)
+
+        x1, x2 = st.columns(2)
+        x1.download_button("Excel (.xlsx)", data=lambda: build_xlsx(export_rows(), title),
+                           file_name=f"RCC_{fname}.xlsx", on_click="ignore", width="stretch",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        x2.download_button("PDF", data=make_pdf, file_name=f"RCC_{fname}.pdf", mime="application/pdf",
+                           on_click="ignore", width="stretch")
+        st.caption("Excel มี 3 ชีต: รายการ (กรองได้ ใช้ทำ Pivot ต่อ), สรุปตามผู้จ่าย, สรุปตามบัตร · "
+                   "PDF เหมาะสำหรับดู/ส่งต่อ มีสรุปและรายการแยกตามงวด")
+
+    with st.container(key="card_more"):
+        with st.expander("วันตัดบัตร (ใช้เลือกงวดอัตโนมัติตอนเพิ่มรายการ)"):
+            bd_df = pd.DataFrame([{"บัตร": c, "วันตัด": bill_days.get(c)} for c in cards])
+            ed = st.data_editor(bd_df, hide_index=True, disabled=["บัตร"], key="bd_editor", width="stretch",
+                                column_config={"วันตัด": st.column_config.NumberColumn(min_value=1, max_value=31, step=1)})
+            if st.button("บันทึกวันตัดบัตร"):
+                run("UPDATE expense_types SET bill_day=%s WHERE name=%s",
+                    [(None if pd.isna(v) else int(v), n) for n, v in zip(ed["บัตร"], ed["วันตัด"])], many=True)
+                st.session_state["msg"] = "บันทึกวันตัดบัตรแล้ว"
+                st.rerun()
+
+        with st.expander("ถังขยะ (กู้คืนรายการที่ลบ)"):
+            bin_rows = run("SELECT id, src, data, deleted_at FROM trash ORDER BY id DESC LIMIT 50", fetch=True)
+            if not bin_rows:
+                st.caption("ยังไม่มีรายการที่ลบ")
+            else:
+                st.caption("แสดง 50 รายการล่าสุดที่ลบ")
+            for t in bin_rows:
+                x = t["data"]
+                where = (tlabel(x["period"]) if t["src"] == "expenses" else f"แผนปี {x['year'] + 543}")
+                who = " · ".join(v for v in (x.get("type"), x.get("name")) if v and v != "-")
+                when = t["deleted_at"].astimezone(TZ)
+                with st.container(key=f"trash_{t['id']}"):
+                    b1, b2 = st.columns([3, 1], vertical_alignment="center")
+                    b1.markdown(f'<b>{h(x["item"])}</b> {money(float(x["amount"]))}<br><small>{h(where)}'
+                                f'{" · " + h(who) if who else ""} · ลบเมื่อ {when.day} {TH_M[when.month - 1]} '
+                                f'{when:%H:%M}</small>', unsafe_allow_html=True)
+                    if b2.button("กู้คืน", key=f"restore_{t['id']}", width="stretch"):
+                        restore_from_trash(t["src"], t["id"])
+                        st.session_state["msg"] = f"กู้คืน {x['item']} แล้ว"
+                        st.rerun()

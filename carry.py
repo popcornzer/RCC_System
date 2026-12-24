@@ -67,3 +67,27 @@ def spend_total(rows):
             total += amt
             room, prev, heads = 0.0, None, set()
     return round(total, 2)
+
+
+def pair_bills(rows):
+    """จับคู่แถวแบ่งรายคนกับแถวยอดบัตรของบิลเดียวกัน ใช้รวมเป็นแถวเดียวตอนแสดงผล -> {id แถวแบ่ง: id แถวยอดบัตร}
+    เงื่อนไขต้องตรงกับ spend_total(): แถวที่จับคู่ได้คือแถวที่ spend_total() ไม่นับ"""
+    blank = lambda v: (v or "").strip() in ("", "-")
+    pairs, room, prev, heads, taken = {}, 0.0, None, [], False      # heads = [(key, id)]
+    for r in sorted(rows, key=lambda x: x["id"]):
+        amt = float(r["amount"])
+        card, person = not blank(r["type"]), not blank(r["name"])
+        key = (r["item"], str(r["date"]))
+        near = prev is not None and (r["id"] == prev + 1 or key in [k for k, _ in heads])
+        if card and not person:
+            if not (near and heads and not taken):
+                room, heads = 0.0, []
+            room, taken, prev = room + amt, False, r["id"]
+            heads.append((key, r["id"]))
+        elif person and not card and near and amt <= room + 1:
+            same = [i for k, i in heads if k == key]
+            pairs[r["id"]] = (same or [heads[-1][1]])[-1]
+            room, taken, prev = room - amt, True, r["id"]
+        else:
+            room, prev, heads = 0.0, None, []
+    return pairs
