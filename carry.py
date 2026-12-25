@@ -44,48 +44,48 @@ def split_amounts(amount, n):
 
 
 def spend_total(rows):
-    """ยอดใช้จ่ายจริง โดยนับบิลแบ่งจ่ายครั้งเดียว
-    บิลแบ่ง = แถวยอดบัตร (ไม่มีชื่อคน) แล้วตามด้วยแถวแบ่งรายคน (ไม่มีบัตร) ที่บันทึกต่อกัน
-    นับแถวยอดบัตร ข้ามแถวแบ่งที่ตามมา ตราบที่ผลรวมไม่เกินยอดบัตร"""
+    """ยอดใช้จ่ายจริง โดยนับบิลแบ่งจ่ายครั้งเดียว: นับทุกแถว ยกเว้นแถวแบ่งรายคนที่จับคู่กับแถวยอดบัตรได้"""
+    rows = list(rows)
+    pairs = pair_bills(rows)
+    return round(sum(float(r["amount"]) for r in rows if r["id"] not in pairs), 2)
+
+
+def _fits(rows, i, room):
+    """แถวรายคนที่ id ต่อกันตั้งแต่ rows[i] รวมกันได้เท่ายอดบัตรที่เหลือพอดีไหม (เผื่อปัดเศษ 1 บาท)"""
     blank = lambda v: (v or "").strip() in ("", "-")
-    total, room, prev, heads = 0.0, 0.0, None, set()
-    for r in sorted(rows, key=lambda x: x["id"]):
-        amt = float(r["amount"])
-        card, person = not blank(r["type"]), not blank(r["name"])
-        key = (r["item"], str(r["date"]))
-        near = prev is not None and (r["id"] == prev + 1 or key in heads)
-        if card and not person:                          # แถวยอดบัตร
-            if not (near and heads and not taken):
-                room, heads = 0.0, set()
-            room, taken = room + amt, False
-            heads.add(key)
-            total += amt
-            prev = r["id"]
-        elif person and not card and near and amt <= room + 1:   # แถวแบ่งของบิลก่อนหน้า (เผื่อปัดเศษ 1 บาท)
-            room, taken, prev = room - amt, True, r["id"]
-        else:
-            total += amt
-            room, prev, heads = 0.0, None, set()
-    return round(total, 2)
+    total = 0.0
+    for j in range(i, len(rows)):
+        r = rows[j]
+        if not blank(r["type"]) or blank(r["name"]) or (j > i and r["id"] != rows[j - 1]["id"] + 1):
+            return False
+        total += float(r["amount"])
+        if abs(total - room) <= 1:
+            return True
+        if total > room:
+            return False
+    return False
 
 
 def pair_bills(rows):
     """จับคู่แถวแบ่งรายคนกับแถวยอดบัตรของบิลเดียวกัน ใช้รวมเป็นแถวเดียวตอนแสดงผล -> {id แถวแบ่ง: id แถวยอดบัตร}
-    เงื่อนไขต้องตรงกับ spend_total(): แถวที่จับคู่ได้คือแถวที่ spend_total() ไม่นับ"""
+    แถวแบ่งต้องมีชื่อรายการและวันที่ตรงกับแถวยอดบัตร หรือถ้าไม่ตรง (พิมพ์ต่างกัน) ต้องบันทึกต่อกันและรวมได้เท่ายอดบัตรพอดี
+    ไม่อย่างนั้นรายการคนละอันที่บันทึกต่อกันจะถูกรวมเป็นบิลเดียว · บอทมีสำเนาฟังก์ชันนี้ แก้ต้องแก้ทั้งสองที่"""
     blank = lambda v: (v or "").strip() in ("", "-")
     pairs, room, prev, heads, taken = {}, 0.0, None, [], False      # heads = [(key, id)]
-    for r in sorted(rows, key=lambda x: x["id"]):
+    rows = sorted(rows, key=lambda x: x["id"])
+    for i, r in enumerate(rows):
         amt = float(r["amount"])
         card, person = not blank(r["type"]), not blank(r["name"])
         key = (r["item"], str(r["date"]))
-        near = prev is not None and (r["id"] == prev + 1 or key in [k for k, _ in heads])
+        known, follows = key in [k for k, _ in heads], prev is not None and r["id"] == prev + 1
+        near = known or follows
         if card and not person:
             if not (near and heads and not taken):
                 room, heads = 0.0, []
             room, taken, prev = room + amt, False, r["id"]
             heads.append((key, r["id"]))
-        elif person and not card and near and amt <= room + 1:
-            same = [i for k, i in heads if k == key]
+        elif person and not card and amt <= room + 1 and (known or (follows and _fits(rows, i, room))):
+            same = [hid for k, hid in heads if k == key]
             pairs[r["id"]] = (same or [heads[-1][1]])[-1]
             room, taken, prev = room - amt, True, r["id"]
         else:
