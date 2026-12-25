@@ -21,6 +21,7 @@ MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", 
 TH_M = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."]
 NAMES = ["Pop", "Tim", "Mom", "k-bank", "EXAT"]
 PEOPLE = [""] + NAMES
+NO_PAYER = "ไม่ระบุ"
 TZ = timezone(timedelta(hours=7))              # เวลาไทย (เซิร์ฟเวอร์รันเป็น UTC)
 
 
@@ -413,13 +414,13 @@ def do_carry():
 def add_dialog():
     r = run("SELECT value FROM settings WHERE key='last_add'", fetch=True)
     last = json.loads(r[0]["value"]) if r else {}
-    with st.form("quick_add", clear_on_submit=True):
+    with st.form("quick_add"):                      # ไม่ล้างฟอร์ม: ถ้ากรอกไม่ครบ ค่าที่พิมพ์ไว้ต้องไม่หาย
         amount = st.number_input("จำนวนเงิน (฿)", min_value=0.0, step=1.0, format="%.2f")
         item = st.text_input("รายการ", placeholder="เช่น Tops, เติมน้ำมัน")
         typ = st.pills("บัตร", cards, selection_mode="single",
                        default=last.get("type") if last.get("type") in cards else None)
-        who = st.pills("ผู้จ่าย", NAMES, selection_mode="single",
-                       default=last.get("name") if last.get("name") in NAMES else None)
+        # ไม่เลือกให้ล่วงหน้า กันบันทึกผิดคนเพราะลืมเปลี่ยน
+        who = st.pills("ผู้จ่าย", NAMES + [NO_PAYER], selection_mode="single")
         split = st.toggle("แบ่งจ่ายหลายคน (สร้างแถวยอดรวมบัตร + แถวแบ่งให้เอง)")
         split_who = st.multiselect("แบ่งระหว่าง (ใช้เมื่อเปิดแบ่งจ่าย)", NAMES, default=["Pop", "Tim"])
         d = st.date_input("วันที่จ่ายจริง", today_th())
@@ -432,9 +433,12 @@ def add_dialog():
             recurring = st.checkbox("รายการประจำทุกงวด")
             desc = st.text_input("หมายเหตุ")
         if st.form_submit_button("บันทึก", type="primary", width="stretch"):
-            typ, who = typ or "", who or ""
+            typ, picked = typ or "", who
+            who = "" if who in (None, NO_PAYER) else who
             if not item.strip() or amount <= 0:
                 st.error("กรุณากรอกรายการและจำนวนเงิน")
+            elif not split and not picked:
+                st.error("ยังไม่ได้เลือกผู้จ่าย (ถ้าไม่มี ให้เลือก \"ไม่ระบุ\")")
             elif inst_total and inst_no > inst_total:
                 st.error("งวดที่ต้องไม่มากกว่าจำนวนงวดทั้งหมด")
             elif split and len(split_who) < 2:
@@ -455,7 +459,7 @@ def add_dialog():
                     new_rows.append(row(typ, who, amount))
                 run("INSERT INTO expenses (period,date,item,type,name,amount,description,inst_no,inst_total,"
                     "recurring) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)", new_rows, many=True)
-                keep = {"type": typ or last.get("type"), "name": who if (who and not split) else last.get("name")}
+                keep = {"type": typ or last.get("type")}
                 run("INSERT INTO settings (key,value) VALUES ('last_add',%s) "
                     "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", (json.dumps(keep),))
                 st.session_state["msg"] = f"บันทึกแล้ว → งวด {tlabel(per)}"
