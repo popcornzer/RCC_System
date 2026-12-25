@@ -21,7 +21,7 @@ MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", 
 TH_M = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."]
 NAMES = ["Pop", "Tim", "Mom", "k-bank", "EXAT"]
 PEOPLE = [""] + NAMES
-NO_PAYER = "ไม่ระบุ"
+NO_PAYER = NO_CARD = "ไม่ระบุ"
 TZ = timezone(timedelta(hours=7))              # เวลาไทย (เซิร์ฟเวอร์รันเป็น UTC)
 
 
@@ -268,10 +268,6 @@ def iv(x):
     return int(x) if has(x) else 0
 
 
-def dash(x):
-    return x if x else "-"
-
-
 def money(x):
     return f"฿{x:,.2f}"
 
@@ -350,6 +346,24 @@ with st.container(key="topbar"):
     pick = [f"{y}-{m:02d}" for y in years for m in range(1, 13)]
     period = st.selectbox("งวด", pick, key=f"period_{nav}", label_visibility="collapsed", format_func=tlabel,
                           filter_mode=None, index=pick.index(default_p))
+
+
+def goto_period(p):
+    st.session_state[f"period_{nav}"] = p
+    st.session_state.pop("moved", None)
+
+
+if (mv := st.session_state.get("moved")) and mv["period"] == period:
+    st.session_state.pop("moved")
+elif mv:
+    with st.container(key="moved"):
+        st.warning(f"บันทึกแล้ว แต่อยู่ในงวด **{tlabel(mv['period'])}** ไม่ใช่งวดที่เปิดอยู่ ไม่ต้องบันทึกซ้ำ\n\n"
+                   f"{mv['item'].replace('$', chr(92) + '$')} {money(mv['amount'])}", icon=":material/event_repeat:")
+        m1, m2 = st.columns(2)
+        m1.button(f"ไปงวด {tlabel(mv['period'])}", key="moved_go", type="primary", width="stretch",
+                  on_click=goto_period, args=(mv["period"],))
+        m2.button("รับทราบ", key="moved_ok", width="stretch", on_click=lambda: st.session_state.pop("moved", None))
+
 year = int(period[:4])
 periods_y = [f"{year}-{m:02d}" for m in range(1, 13)]
 
@@ -417,7 +431,7 @@ def add_dialog():
     with st.form("quick_add"):                      # ไม่ล้างฟอร์ม: ถ้ากรอกไม่ครบ ค่าที่พิมพ์ไว้ต้องไม่หาย
         amount = st.number_input("จำนวนเงิน (฿)", min_value=0.0, step=1.0, format="%.2f")
         item = st.text_input("รายการ", placeholder="เช่น Tops, เติมน้ำมัน")
-        typ = st.pills("บัตร", cards, selection_mode="single",
+        typ = st.pills("บัตร", cards + [NO_CARD], selection_mode="single",
                        default=last.get("type") if last.get("type") in cards else None)
         # ไม่เลือกให้ล่วงหน้า กันบันทึกผิดคนเพราะลืมเปลี่ยน
         who = st.pills("ผู้จ่าย", NAMES + [NO_PAYER], selection_mode="single")
@@ -433,10 +447,13 @@ def add_dialog():
             recurring = st.checkbox("รายการประจำทุกงวด")
             desc = st.text_input("หมายเหตุ")
         if st.form_submit_button("บันทึก", type="primary", width="stretch"):
-            typ, picked = typ or "", who
+            card_picked, typ = typ, "" if typ in (None, NO_CARD) else typ
+            picked = who
             who = "" if who in (None, NO_PAYER) else who
             if not item.strip() or amount <= 0:
                 st.error("กรุณากรอกรายการและจำนวนเงิน")
+            elif not card_picked:
+                st.error("ยังไม่ได้เลือกบัตร (ถ้าไม่ใช้บัตร ให้เลือก \"ไม่ระบุ\")")
             elif not split and not picked:
                 st.error("ยังไม่ได้เลือกผู้จ่าย (ถ้าไม่มี ให้เลือก \"ไม่ระบุ\")")
             elif inst_total and inst_no > inst_total:
@@ -463,6 +480,8 @@ def add_dialog():
                 run("INSERT INTO settings (key,value) VALUES ('last_add',%s) "
                     "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", (json.dumps(keep),))
                 st.session_state["msg"] = f"บันทึกแล้ว → งวด {tlabel(per)}"
+                if per != period:                       # ไม่อยู่ในหน้าที่เปิดอยู่ ต้องบอกค้างไว้ ไม่งั้นดูเหมือนไม่ได้บันทึก
+                    st.session_state["moved"] = {"item": item.strip(), "amount": amount, "period": per}
                 st.rerun()
 
 
@@ -479,9 +498,9 @@ def record_form(rec):
                                  value=float(rec["amount"]), key=f"{k}_a")
         item = st.text_input("รายการ", rec["item"], key=f"{k}_i")
         c1, c2 = st.columns(2)
-        typ = c1.selectbox("บัตร/ประเภท", types, format_func=dash, key=f"{k}_t",
+        typ = c1.selectbox("บัตร/ประเภท", types, format_func=lambda v: v or NO_CARD, key=f"{k}_t",
                            index=types.index(rec["type"]) if rec["type"] in types else 0)
-        name = c2.selectbox("ผู้รับผิดชอบ", PEOPLE, format_func=dash, key=f"{k}_n",
+        name = c2.selectbox("ผู้รับผิดชอบ", PEOPLE, format_func=lambda v: v or NO_PAYER, key=f"{k}_n",
                             index=PEOPLE.index(rec["name"]) if rec["name"] in PEOPLE else 0)
         i1, i2, i3 = st.columns(3)
         inst_no = i1.number_input("ผ่อน งวดที่", 0, 999, iv(rec["inst_no"]), key=f"{k}_in")
